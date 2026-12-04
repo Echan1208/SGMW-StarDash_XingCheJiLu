@@ -60,7 +60,7 @@ public final class RecorderService extends Service {
         vehicle = new VehicleState();
         vehicle.start(this);
         restoreCluster(); // in case sentry mode ended without restoring (app killed)
-        bar = new InfoBar();
+        bar = new InfoBar(this);
         recorder = new Recorder(config, vehicle, bar);
         mirror = new MirrorController(this, config, vehicle, recorder);
 
@@ -103,8 +103,10 @@ public final class RecorderService extends Service {
                 if (checkFront) UsbStorage.refresh(RecorderService.this);
                 boolean usbIcon = UsbStorage.iconShown;
                 main.post(() -> {
-                    // SystemUI adds its USB icon to the right-hand group, which pushes the group one slot left.
-                    overlayIcon.setShift(usbIcon ? 1 : 0);
+                    // Fixed spot left of the usual six icons; SystemUI's USB icon pushes the group one slot left.
+                    // (Reading the status bar to follow every icon was tried and dropped: too slow to follow
+                    // changes, and it cost CPU.)
+                    overlayIcon.setSlot(StatusIconOverlay.DEFAULT_SLOT + (usbIcon ? 1 : 0));
                     if (checkFront) {
                         boolean home = "com.sgmw.launcher".equals(foreground.poll());
                         int mode = wallpaper.mode();

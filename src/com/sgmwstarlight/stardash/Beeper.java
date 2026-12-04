@@ -47,12 +47,30 @@ final class Beeper {
         left &= sound;
         right &= sound;
         if (left == leftOn && right == rightOn) return;
-        if (!leftOn && !rightOn) takeFocus();
-        if (left != leftOn) leftTrack = set(leftTrack, left, true);
-        if (right != rightOn) rightTrack = set(rightTrack, right, false);
+        // A warning starts its two rounds; when it ends early the rounds still play out (a sound cut off
+        // in the middle is jarring), so only the start matters here.
+        if (left && !leftOn) leftTrack = start(leftTrack, true);
+        if (right && !rightOn) rightTrack = start(rightTrack, false);
         leftOn = left;
         rightOn = right;
-        if (!leftOn && !rightOn) dropFocus();
+    }
+
+    /** Until when (uptime ms) a burst is still playing; focus is given back after that. */
+    private long playingUntil;
+
+    private AudioTrack start(AudioTrack t, boolean left) {
+        if (focus == null) takeFocus();
+        t = set(t, true, left);
+        if (t != null) {
+            long ms = 2L * t.getBufferSizeInFrames() * 1000 / Math.max(1, t.getSampleRate()) + 200;
+            playingUntil = Math.max(playingUntil, android.os.SystemClock.uptimeMillis() + ms);
+            main.postDelayed(this::releaseIfDone, ms);
+        }
+        return t;
+    }
+
+    private synchronized void releaseIfDone() {
+        if (android.os.SystemClock.uptimeMillis() >= playingUntil - 20) dropFocus();
     }
 
     /** Plays one side for {@code ms} regardless of the warning (to check the channels). */

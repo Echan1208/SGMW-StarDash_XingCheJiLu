@@ -22,9 +22,16 @@ final class StatusIconOverlay {
     private static final String TAG = "StarDash";
     private static final String SYSTEMUI = "com.android.systemui";
     /** Centre of the slot left of the six right-hand status icons (they sit about 101 px apart). */
-    private static final int CENTER_X = 1113, SIZE = 56, TOP = 12, SLOT = 101;
-    /** Extra status icons SystemUI shows in the right-hand group (the USB icon), each one slot wide. */
-    private int shift;
+    private static final int SIZE = 56, TOP = 12;
+    /** Status icon slot counted leftwards from the clock (0 = signal icon); 6 = left of the six usual icons. */
+    static final int DEFAULT_SLOT = 6;
+    /** Slot k is centred at SLOT0_X - k * SLOT_W (measured on the car). */
+    private static final float SLOT0_X = 1723.5f, SLOT_W = 101.9f;
+    private int slot = DEFAULT_SLOT;
+
+    private static int xFor(int slot) {
+        return Math.round(SLOT0_X - slot * SLOT_W) - SIZE / 2;
+    }
 
     enum State { HIDDEN, RECORDING, EVENT, ERROR }
 
@@ -65,7 +72,7 @@ final class StatusIconOverlay {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.LEFT;
-            lp.x = CENTER_X - SIZE / 2 - shift * SLOT;
+            lp.x = xFor(slot);
             lp.y = TOP;
             lp.setTitle("StarDashStatusIcon");
             try {
@@ -82,15 +89,16 @@ final class StatusIconOverlay {
         shown = state;
     }
 
-    /** Moves the icon left by {@code slots} status icon slots. Main thread. */
-    void setShift(int slots) {
-        if (slots == shift) return;
-        shift = slots;
-        Log.i(TAG, "status icon shift " + slots);
+    /** Puts the icon in status icon slot {@code s} (1..11). Main thread. */
+    void setSlot(int s) {
+        s = Math.max(1, Math.min(11, s));
+        if (s == slot) return;
+        slot = s;
+        Log.i(TAG, "status icon slot " + s);
         if (view == null) return;
         WindowManager.LayoutParams lp = (WindowManager.LayoutParams) view.getLayoutParams();
         if (lp == null) return;
-        lp.x = CENTER_X - SIZE / 2 - shift * SLOT;
+        lp.x = xFor(slot);
         try {
             wm.updateViewLayout(view, lp);
         } catch (RuntimeException ignored) {

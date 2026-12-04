@@ -1,12 +1,15 @@
 package com.sgmwstarlight.stardash;
 
+import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.util.Log;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -30,7 +33,6 @@ final class InfoBar {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mono = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
-    private final Path path = new Path();
     private final ByteBuffer rgba = ByteBuffer.allocateDirect(W * H * 4);
     private final ByteBuffer[] nv12 = {ByteBuffer.allocateDirect(W * H * 3 / 2), ByteBuffer.allocateDirect(W * H * 3 / 2)};
     private volatile ByteBuffer ready;
@@ -38,7 +40,22 @@ final class InfoBar {
     private Bitmap snapshot;
     private final SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
 
-    InfoBar() {
+    /**
+     * Icon images (assets/bar, drawn at 3x and shown at 36 x 28): one off and one on image per
+     * signal, colours included. Brake and accelerator pedals keep the drawn shapes.
+     */
+    private static final String[] ICONS = {"parking-brake", "auto-hold", "turn-left", "turn-right",
+            "position-lights", "low-beam", "high-beam"};
+    private static final int EPB = 0, AVH = 1, LEFT = 2, RIGHT = 3, POSITION = 4, LOW = 5, HIGH = 6;
+    private static final int ICON_W = 36, ICON_H = 28;
+    /** [icon][0 off, 1 on] */
+    private final Bitmap[][] icons = new Bitmap[ICONS.length][2];
+    private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+    InfoBar(Context c) {
+        for (int i = 0; i < ICONS.length; i++) {
+            for (int on = 0; on < 2; on++) icons[i][on] = loadIcon(c, "bar/" + ICONS[i] + (on == 1 ? "-on" : "-off") + ".png");
+        }
         mono.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         mono.setTextSize(24);
         mono.setColor(TEXT);
@@ -94,24 +111,16 @@ final class InfoBar {
         x += 15 + 8;
         x = drawSlot(x, "100%", accelKnown ? accel + "%" : "--", 21, TEXT) + 22;
 
-        // Electric parking brake (P) red when applied, AutoHold (A) green while holding.
-        bracketBadge(x + 17, "P", v.epbApplied() ? RED : DIM);
-        x += 34 + 16;
-        bracketBadge(x + 17, "A", v.autoHold() ? GREEN : DIM);
-        x += 34 + 22;
-
-        // Turn signals
-        arrow(x, true, v.leftTurn() ? GREEN : DIM);
-        x += 22 + 8;
-        arrow(x, false, v.rightTurn() ? GREEN : DIM);
-        x += 22 + 22;
-
-        // Lights: position (side) lights, low beam, high beam
-        positionLights(x, v.positionLight() ? GREEN : DIM);
-        x += 38 + 18;
-        headlamp(x, false, v.lowBeam() ? GREEN : DIM);
-        x += 34 + 16;
-        headlamp(x, true, v.highBeam() ? BLUE : DIM);
+        // Parking brake, AutoHold, turn signals and lights: icon images, centred where the icon
+        // design puts them, measured from the parking brake.
+        float p = x + 18.5f;
+        icon(EPB, v.epbApplied(), p);
+        icon(AVH, v.autoHold(), p + 50);
+        icon(LEFT, v.leftTurn(), p + 99.5f);
+        icon(RIGHT, v.rightTurn(), p + 130.5f);
+        icon(POSITION, v.positionLight(), p + 182);
+        icon(LOW, v.lowBeam(), p + 235);
+        icon(HIGH, v.highBeam(), p + 285);
 
         if (mode != null) {
             text.setTextSize(17);
@@ -184,68 +193,25 @@ final class InfoBar {
         }
     }
 
-    /** Dashboard-style (X) badge: a letter in a circle with arcs either side. */
-    private void bracketBadge(float cx, String letter, int color) {
-        stroke.setColor(color);
-        stroke.setStrokeWidth(2.5f);
-        canvas.drawCircle(cx, CY, 10, stroke);
-        rect.set(cx - 16, CY - 16, cx + 16, CY + 16);
-        canvas.drawArc(rect, 135, 90, false, stroke);
-        canvas.drawArc(rect, -45, 90, false, stroke);
-        text.setTextSize(15);
-        text.setColor(color);
-        canvas.drawText(letter, cx - text.measureText(letter) / 2, CY + 5.5f, text);
+    /** Draws icon {@code i} (on or off) centred at {@code cx}. */
+    private void icon(int i, boolean on, float cx) {
+        Bitmap b = icons[i][on ? 1 : 0];
+        if (b != null) canvas.drawBitmap(b, cx - ICON_W / 2f, CY - ICON_H / 2f, iconPaint);
     }
 
-    private void arrow(float x, boolean left, int color) {
-        fill.setColor(color);
-        path.reset();
-        if (left) {
-            path.moveTo(x, CY);
-            path.lineTo(x + 22, CY - 13);
-            path.lineTo(x + 22, CY + 13);
-        } else {
-            path.moveTo(x + 22, CY);
-            path.lineTo(x, CY - 13);
-            path.lineTo(x, CY + 13);
-        }
-        path.close();
-        canvas.drawPath(path, fill);
-    }
-
-    /** Side/position lights: two small lamps facing outward with short rays. */
-    private void positionLights(float x, int color) {
-        stroke.setColor(color);
-        stroke.setStrokeWidth(2.5f);
-        float l = x + 12, r = x + 26;
-        rect.set(l - 7, CY - 7, l + 7, CY + 7);
-        canvas.drawArc(rect, 90, 180, false, stroke);
-        rect.set(r - 7, CY - 7, r + 7, CY + 7);
-        canvas.drawArc(rect, -90, 180, false, stroke);
-        for (int i = -1; i <= 1; i++) {
-            canvas.drawLine(x, CY + i * 7, x + 4, CY + i * 6, stroke);
-            canvas.drawLine(x + 34, CY + i * 6, x + 38, CY + i * 7, stroke);
-        }
-    }
-
-    /** Headlamp: a lamp body on the right, rays to the left; dipped rays slant down. */
-    private void headlamp(float x, boolean high, int color) {
-        stroke.setColor(color);
-        stroke.setStrokeWidth(2.5f);
-        float body = x + 16;
-        path.reset();
-        path.moveTo(body, CY - 10);
-        path.cubicTo(body + 22, CY - 10, body + 22, CY + 10, body, CY + 10);
-        path.close();
-        if (high) {
-            fill.setColor(color);
-            canvas.drawPath(path, fill);
-        } else {
-            canvas.drawPath(path, stroke);
-        }
-        for (int i = -1; i <= 1; i++) {
-            float y = CY + i * 7;
-            canvas.drawLine(x, high ? y : y + 4, x + 11, y, stroke);
+    /** An icon from assets, scaled from 3x to 36 x 28 in two halving-ish steps so thin lines stay smooth. */
+    private static Bitmap loadIcon(Context c, String asset) {
+        try (InputStream in = c.getAssets().open(asset)) {
+            Bitmap big = BitmapFactory.decodeStream(in);
+            if (big == null) return null;
+            Bitmap mid = Bitmap.createScaledBitmap(big, ICON_W * 2, ICON_H * 2, true);
+            Bitmap out = Bitmap.createScaledBitmap(mid, ICON_W, ICON_H, true);
+            if (mid != big) mid.recycle();
+            big.recycle();
+            return out;
+        } catch (Exception e) {
+            Log.w("StarDash", "info bar icon " + asset + " missing: " + e);
+            return null;
         }
     }
 }

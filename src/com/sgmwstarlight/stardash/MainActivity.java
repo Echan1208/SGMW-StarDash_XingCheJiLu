@@ -96,7 +96,13 @@ public final class MainActivity extends Activity {
                 });
             }, "AutoGrant").start();
         }
-        if (page >= 0) {
+        if (page == 1 && clipAdapter != null) {
+            // Back from the player: refresh the list but stay where the user was.
+            clipAdapter.load(true);
+        } else if (page == 2) {
+            // Back from e.g. the custom floating view page: refresh, keeping the scroll position.
+            rebuildSettings();
+        } else if (page >= 0) {
             int p = page;
             page = -1;
             show(p);
@@ -386,19 +392,27 @@ public final class MainActivity extends Activity {
     private static final int COLUMNS = 4, CELL_W = 360, CELL_H = 284, GAP = 18;
     private String filter = "ALL";
     private Thumbs thumbs;
+    /** Batch management: on while 批量管理 is active; selected clips by path. */
+    private boolean selecting;
+    private final java.util.LinkedHashSet<String> selected = new java.util.LinkedHashSet<>();
+    private TextView manageBtn, deleteBtn, lockBtn;
+    private ClipAdapter clipAdapter;
+    private ListView clipList;
 
     private View clipsPage() {
         if (thumbs == null) thumbs = new Thumbs(this);
+        selecting = false;
+        selected.clear();
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
+
+        // Top bar: filters on the left; 删除 / 锁定 (with a selection) and 批量管理 on the right.
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout chips = new LinearLayout(this);
         String[][] filters = {{"ALL", "全部"}, {"DRIVE", "行车"}, {"PARKING", "停车缩时"}, {"EVENT", "停车事件"}, {"LOCKED", "已锁定"}};
-        ListView list = new ListView(this);
         ClipAdapter adapter = new ClipAdapter();
-        list.setAdapter(adapter);
-        list.setDivider(null);
-        list.setSelector(android.R.color.transparent);
-        list.setVerticalScrollBarEnabled(false);
+        clipAdapter = adapter;
         List<TextView> chipViews = new ArrayList<>();
         for (String[] f : filters) {
             TextView c = Ui.chip(this, f[1], f[0].equals(filter), Ui.GREEN);
@@ -414,10 +428,361 @@ public final class MainActivity extends Activity {
             chipViews.add(c);
             chips.addView(c, Ui.margins(Ui.lp(-2, -2), 0, 0, 12, 0));
         }
-        col.addView(chips);
-        col.addView(list, Ui.margins(Ui.lp(-1, 0, 1), 0, 12, 0, 0));
+        bar.addView(chips, Ui.lp(0, -2, 1));
+        TextView dateBtn = barButton("选择日期", Ui.TEXT);
+        dateBtn.setOnClickListener(v -> showDatePicker(v));
+        bar.addView(dateBtn, Ui.margins(Ui.lp(-2, -2), 0, 0, 12, 0));
+        deleteBtn = barButton("删除", Ui.RED);
+        deleteBtn.setOnClickListener(v -> confirmDeleteSelected());
+        lockBtn = barButton("锁定", Ui.AMBER);
+        lockBtn.setOnClickListener(v -> lockSelected());
+        manageBtn = barButton("批量管理", Ui.BLUE);
+        manageBtn.setOnClickListener(v -> {
+            selecting = !selecting;
+            selected.clear();
+            updateBatchBar();
+            adapter.notifyDataSetChanged();
+        });
+        bar.addView(deleteBtn, Ui.margins(Ui.lp(-2, -2), 0, 0, 12, 0));
+        bar.addView(lockBtn, Ui.margins(Ui.lp(-2, -2), 0, 0, 12, 0));
+        bar.addView(manageBtn, Ui.lp(-2, -2));
+        // As wide as the clip grid, so the buttons line up with the right edge of the last column.
+        col.addView(bar, Ui.lp(COLUMNS * CELL_W + (COLUMNS - 1) * GAP, -2));
+
+        ListView list = new ListView(this);
+        clipList = list;
+        list.setAdapter(adapter);
+        list.setDivider(null);
+        list.setSelector(android.R.color.transparent);
+        list.setVerticalScrollBarEnabled(false);
+        DragSelectFrame frame = new DragSelectFrame(this, list);
+        frame.addView(list, new FrameLayout.LayoutParams(-1, -1));
+        col.addView(frame, Ui.margins(Ui.lp(-1, 0, 1), 0, 12, 0, 0));
+        updateBatchBar();
         adapter.load();
         return col;
+    }
+
+    private TextView barButton(String text, int color) {
+        TextView b = Ui.button(this, text, Ui.CARD2, color);
+        b.setTextSize(16);
+        b.setPadding(26, 10, 26, 10);
+        return b;
+    }
+
+    /** 删除 / 锁定 appear while clips are selected; 锁定 reads 解锁 when every selected clip is locked. */
+    private void updateBatchBar() {
+        if (manageBtn == null) return;
+        manageBtn.setText(selecting ? "完成" : "批量管理");
+        boolean any = selecting && !selected.isEmpty();
+        deleteBtn.setVisibility(any ? View.VISIBLE : View.GONE);
+        lockBtn.setVisibility(any ? View.VISIBLE : View.GONE);
+        if (any) {
+            deleteBtn.setText("删除 (" + selected.size() + ")");
+            lockBtn.setText(allSelectedLocked() ? "解锁" : "锁定");
+        }
+    }
+
+    private boolean allSelectedLocked() {
+        for (Storage.Clip c : selectedClips()) if (!c.type.equals("LOCKED")) return false;
+        return !selected.isEmpty();
+    }
+
+    private List<Storage.Clip> selectedClips() {
+        List<Storage.Clip> out = new ArrayList<>();
+        if (clipAdapter == null) return out;
+        for (Storage.Clip c : clipAdapter.clips) if (selected.contains(c.file.getPath())) out.add(c);
+        return out;
+    }
+
+    private void confirmDeleteSelected() {
+        List<Storage.Clip> chosen = selectedClips();
+        if (chosen.isEmpty()) return;
+        int locked = 0;
+        for (Storage.Clip c : chosen) if (c.type.equals("LOCKED")) locked++;
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("删除 " + chosen.size() + " 个片段")
+                .setMessage("删除后无法恢复" + (locked > 0 ? "，其中 " + locked + " 个是已锁定的片段" : "") + "。确定删除吗？")
+                .setPositiveButton("删除", (d, w) -> new Thread(() -> {
+                    for (Storage.Clip c : chosen) Storage.delete(c.file);
+                    handler.post(() -> {
+                        selected.clear();
+                        updateBatchBar();
+                        if (clipAdapter != null) clipAdapter.load(true);
+                    });
+                }).start())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void lockSelected() {
+        List<Storage.Clip> chosen = selectedClips();
+        if (chosen.isEmpty()) return;
+        boolean unlock = allSelectedLocked();
+        new Thread(() -> {
+            for (Storage.Clip c : chosen) {
+                boolean isLocked = c.type.equals("LOCKED");
+                if (unlock && isLocked) Storage.unlock(c.file);
+                else if (!unlock && !isLocked) Storage.lock(c.file);
+            }
+            handler.post(() -> {
+                selected.clear(); // paths changed with the move
+                updateBatchBar();
+                if (clipAdapter != null) clipAdapter.load(true);
+            });
+        }).start();
+    }
+
+    private void toggle(Storage.Clip clip) {
+        String p = clip.file.getPath();
+        if (!selected.remove(p)) selected.add(p);
+        updateBatchBar();
+        refreshVisibleCells();
+    }
+
+    /** Updates the check marks of the cells on screen without rebuilding the list. */
+    private void refreshVisibleCells() {
+        if (clipList == null) return;
+        for (int i = 0; i < clipList.getChildCount(); i++) {
+            View row = clipList.getChildAt(i);
+            if (row instanceof ViewGroup) refreshCells((ViewGroup) row);
+        }
+    }
+
+    private void refreshCells(ViewGroup g) {
+        for (int k = 0; k < g.getChildCount(); k++) {
+            View v = g.getChildAt(k);
+            if (v instanceof ClipCell) ((ClipCell) v).showState();
+            else if (v instanceof ViewGroup) refreshCells((ViewGroup) v);
+        }
+    }
+
+    /**
+     * Wraps the clip list for drag selection: in 批量管理, a long press on a clip starts it and moving the
+     * finger selects (or clears, if the first clip was already selected) every clip from there to under
+     * the finger, in list order; the list scrolls along near its top and bottom edges.
+     */
+    private final class DragSelectFrame extends FrameLayout {
+        private final ListView list;
+        private boolean dragging, value;
+        private int anchor = -1;
+        private java.util.Set<String> base;
+        private float lastY;
+        private final Runnable autoScroll = new Runnable() {
+            @Override
+            public void run() {
+                if (!dragging) return;
+                int h = getHeight(), edge = 90, dy = 0;
+                if (lastY < edge) dy = -26;
+                else if (lastY > h - edge) dy = 26;
+                if (dy != 0) {
+                    list.scrollListBy(dy);
+                    extendTo(lastX, lastY);
+                }
+                postDelayed(this, 30);
+            }
+        };
+        private float lastX;
+
+        DragSelectFrame(Context c, ListView list) {
+            super(c);
+            this.list = list;
+        }
+
+        void start(int index, float x, float y) {
+            if (!selecting || clipAdapter == null || index < 0) return;
+            dragging = true;
+            anchor = index;
+            base = new java.util.HashSet<>(selected);
+            value = !selected.contains(clipAdapter.clips.get(index).file.getPath());
+            lastX = x;
+            lastY = y;
+            applyRange(index);
+            list.requestDisallowInterceptTouchEvent(true);
+            post(autoScroll);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+            if (!dragging) return super.dispatchTouchEvent(e);
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_MOVE:
+                    lastX = e.getX();
+                    lastY = e.getY();
+                    extendTo(lastX, lastY);
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    removeCallbacks(autoScroll);
+                    android.view.MotionEvent cancel = android.view.MotionEvent.obtain(e);
+                    cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel); // no click on the clip under the finger
+                    cancel.recycle();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        private void extendTo(float x, float y) {
+            int idx = clipAt(x, y);
+            if (idx >= 0) applyRange(idx);
+        }
+
+        private void applyRange(int to) {
+            selected.clear();
+            selected.addAll(base);
+            int a = Math.min(anchor, to), b = Math.max(anchor, to);
+            for (int i = a; i <= b && i < clipAdapter.clips.size(); i++) {
+                String p = clipAdapter.clips.get(i).file.getPath();
+                if (value) selected.add(p);
+                else selected.remove(p);
+            }
+            updateBatchBar();
+            refreshVisibleCells();
+        }
+
+        /** The index (in the list's clip order) of the clip under (x, y), or -1. */
+        private int clipAt(float x, float y) {
+            for (int i = 0; i < list.getChildCount(); i++) {
+                View row = list.getChildAt(i);
+                if (y < row.getTop() || y >= row.getBottom() || !(row instanceof ViewGroup)) continue;
+                ViewGroup g = (ViewGroup) row;
+                for (int k = 0; k < g.getChildCount(); k++) {
+                    View cell = g.getChildAt(k);
+                    if (cell instanceof ClipCell && x >= cell.getLeft() && x < cell.getRight()) return ((ClipCell) cell).index;
+                }
+            }
+            return -1;
+        }
+    }
+
+    /** Month shown in the date picker, and the day last picked (yyyyMMdd). */
+    private java.util.Calendar pickerMonth;
+    private String pickedDay;
+
+    /**
+     * 选择日期: a month calendar under the button. Days with recordings are white, the others dim; the
+     * picked day has a translucent white circle. Picking a day scrolls the list to that day's header.
+     */
+    private void showDatePicker(View anchor) {
+        if (clipAdapter == null) return;
+        java.util.Map<String, DayHeader> days = new java.util.HashMap<>();
+        for (Object r : clipAdapter.rows) if (r instanceof DayHeader) days.put(((DayHeader) r).ymd, (DayHeader) r);
+        if (days.isEmpty()) {
+            notice("没有录像", "当前列表里没有录像片段。");
+            return;
+        }
+        // Open on the day at the top of the list (or the day picked last).
+        String current = pickedDay;
+        if (clipList != null && clipList.getChildCount() > 0) {
+            for (int i = Math.min(clipList.getFirstVisiblePosition(), clipAdapter.rows.size() - 1); i >= 0; i--) {
+                Object r = clipAdapter.rows.get(i);
+                if (r instanceof DayHeader) {
+                    current = ((DayHeader) r).ymd;
+                    break;
+                }
+            }
+        }
+        if (current == null) current = ((DayHeader) firstHeader()).ymd;
+        pickerMonth = java.util.Calendar.getInstance();
+        pickerMonth.clear();
+        pickerMonth.set(Integer.parseInt(current.substring(0, 4)), Integer.parseInt(current.substring(4, 6)) - 1, 1);
+        String selectedDay = current;
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(22, 16, 22, 20);
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(panel, -2, -2, true);
+        popup.setBackgroundDrawable(Ui.round(Ui.CARD2, 18));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(12);
+        Runnable[] build = new Runnable[1];
+        build[0] = () -> {
+            panel.removeAllViews();
+            // Month header with arrows.
+            LinearLayout head = new LinearLayout(this);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            TextView prev = Ui.text(this, "‹", 30, Ui.TEXT, true);
+            prev.setGravity(Gravity.CENTER);
+            prev.setOnClickListener(v -> {
+                pickerMonth.add(java.util.Calendar.MONTH, -1);
+                build[0].run();
+            });
+            TextView next = Ui.text(this, "›", 30, Ui.TEXT, true);
+            next.setGravity(Gravity.CENTER);
+            next.setOnClickListener(v -> {
+                pickerMonth.add(java.util.Calendar.MONTH, 1);
+                build[0].run();
+            });
+            TextView title = Ui.text(this, String.format(Locale.US, "%d年%d月", pickerMonth.get(java.util.Calendar.YEAR),
+                    pickerMonth.get(java.util.Calendar.MONTH) + 1), 20, Ui.TEXT, true);
+            title.setGravity(Gravity.CENTER);
+            head.addView(prev, Ui.lp(64, 56));
+            head.addView(title, Ui.lp(0, -2, 1));
+            head.addView(next, Ui.lp(64, 56));
+            panel.addView(head, Ui.lp(7 * CAL_CELL, -2));
+            // Weekdays, Monday first.
+            LinearLayout week = new LinearLayout(this);
+            for (String w : new String[]{"一", "二", "三", "四", "五", "六", "日"}) {
+                TextView t = Ui.text(this, w, 15, Ui.SUB, false);
+                t.setGravity(Gravity.CENTER);
+                week.addView(t, Ui.lp(CAL_CELL, 40));
+            }
+            panel.addView(week);
+            // Day grid.
+            java.util.Calendar c = (java.util.Calendar) pickerMonth.clone();
+            int lead = (c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7; // Monday = 0
+            int count = c.getActualMaximum(java.util.Calendar.DAY_OF_MONTH);
+            SimpleDateFormat ymd = new SimpleDateFormat("yyyyMMdd", Locale.US);
+            LinearLayout row = null;
+            for (int cell = 0; cell < lead + count; cell++) {
+                if (cell % 7 == 0) {
+                    row = new LinearLayout(this);
+                    panel.addView(row);
+                }
+                if (cell < lead) {
+                    row.addView(new View(this), Ui.lp(CAL_CELL, CAL_CELL - 8));
+                    continue;
+                }
+                int day = cell - lead + 1;
+                c.set(java.util.Calendar.DAY_OF_MONTH, day);
+                String key = ymd.format(c.getTime());
+                DayHeader h = days.get(key);
+                TextView t = Ui.text(this, String.valueOf(day), 18, h != null ? Ui.TEXT : Color.rgb(78, 86, 98), h != null);
+                t.setGravity(Gravity.CENTER);
+                if (key.equals(selectedDay)) {
+                    android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
+                    dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                    dot.setColor(Color.argb(70, 255, 255, 255));
+                    dot.setSize(46, 46);
+                    android.graphics.drawable.InsetDrawable inset = new android.graphics.drawable.InsetDrawable(dot,
+                            (CAL_CELL - 46) / 2, (CAL_CELL - 8 - 46) / 2, (CAL_CELL - 46) / 2, (CAL_CELL - 8 - 46) / 2);
+                    t.setBackground(inset);
+                }
+                if (h != null) {
+                    t.setOnClickListener(v -> {
+                        pickedDay = key;
+                        popup.dismiss();
+                        int at = clipAdapter.rowOf("D" + h.title);
+                        if (at >= 0 && clipList != null) clipList.setSelectionFromTop(at, 0);
+                    });
+                }
+                row.addView(t, Ui.lp(CAL_CELL, CAL_CELL - 8));
+            }
+        };
+        build[0].run();
+        panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        // Right edge of the window under the right edge of the button.
+        popup.showAsDropDown(anchor, anchor.getWidth() - panel.getMeasuredWidth(), 10);
+    }
+
+    private static final int CAL_CELL = 64;
+
+    private Object firstHeader() {
+        for (Object r : clipAdapter.rows) if (r instanceof DayHeader) return r;
+        return null;
     }
 
     private void play(List<Storage.Clip> clips, Storage.Clip chosen) {
@@ -442,25 +807,83 @@ public final class MainActivity extends Activity {
                     if (which == 0) {
                         if (locked) Storage.unlock(clip.file);
                         else Storage.lock(clip.file);
-                        adapter.load();
+                        adapter.load(true);
                     } else {
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                 .setMessage("删除后无法恢复，确定删除这个片段吗？")
                                 .setPositiveButton("删除", (d2, w2) -> {
                                     Storage.delete(clip.file);
-                                    adapter.load();
+                                    adapter.load(true);
                                 })
                                 .setNegativeButton("取消", null).show();
                     }
                 }).show();
     }
 
-    /** Rows are either a date header (String) or up to four clips (Storage.Clip[]). */
+    /** A date header and the clips under it. */
+    private static final class DayHeader {
+        final String title;
+        /** yyyyMMdd of the day, for the date picker. */
+        final String ymd;
+        final List<Storage.Clip> clips = new ArrayList<>();
+
+        DayHeader(String title, String ymd) {
+            this.title = title;
+            this.ymd = ymd;
+        }
+    }
+
+    /** One clip's cell; knows its place in the list (for drag selection) and draws its check mark. */
+    private final class ClipCell extends FrameLayout {
+        final Storage.Clip clip;
+        final int index;
+        private final TextView check;
+
+        ClipCell(Context c, Storage.Clip clip, int index) {
+            super(c);
+            this.clip = clip;
+            this.index = index;
+            check = Ui.text(c, "", 20, Color.WHITE, true);
+            check.setGravity(Gravity.CENTER);
+        }
+
+        void addCheck() {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(40, 40, Gravity.TOP | Gravity.RIGHT);
+            lp.setMargins(0, 10, 10, 0);
+            addView(check, lp);
+            showState();
+        }
+
+        void showState() {
+            boolean on = selected.contains(clip.file.getPath());
+            check.setVisibility(selecting ? View.VISIBLE : View.GONE);
+            check.setText(on ? "✓" : "");
+            android.graphics.drawable.GradientDrawable dot = Ui.round(on ? Ui.BLUE : Color.argb(110, 0, 0, 0), 20);
+            dot.setStroke(3, Color.WHITE);
+            check.setBackground(dot);
+            if (selecting && on) {
+                android.graphics.drawable.GradientDrawable fg = new android.graphics.drawable.GradientDrawable();
+                fg.setCornerRadius(16);
+                fg.setStroke(5, Ui.BLUE);
+                setForeground(fg);
+            } else {
+                setForeground(null);
+            }
+        }
+    }
+
+    /** Rows are either a date header (DayHeader) or up to four clips (Storage.Clip[]). */
     private final class ClipAdapter extends BaseAdapter {
         final List<Storage.Clip> clips = new ArrayList<>();
+        final java.util.IdentityHashMap<Storage.Clip, Integer> indexOf = new java.util.IdentityHashMap<>();
         final List<Object> rows = new ArrayList<>();
 
         void load() {
+            load(false);
+        }
+
+        /** Reloads the clips; with {@code keep}, the list stays on the clip (or date) that was at its top. */
+        void load(boolean keep) {
             new Thread(() -> {
                 List<Storage.Clip> all = Storage.list(true);
                 java.util.Set<String> alive = new java.util.HashSet<>();
@@ -472,46 +895,108 @@ public final class MainActivity extends Activity {
                 thumbs.trim(alive);
                 List<Object> r = new ArrayList<>();
                 SimpleDateFormat day = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA);
-                String lastDay = null;
+                DayHeader header = null;
                 List<Storage.Clip> group = new ArrayList<>();
                 for (Storage.Clip c : picked) {
                     String d = day.format(new Date(c.time));
-                    if (!d.equals(lastDay) || group.size() == COLUMNS) {
+                    if (header == null || !d.equals(header.title) || group.size() == COLUMNS) {
                         if (!group.isEmpty()) r.add(group.toArray(new Storage.Clip[0]));
                         group.clear();
                     }
-                    if (!d.equals(lastDay)) {
-                        r.add(d);
-                        lastDay = d;
+                    if (header == null || !d.equals(header.title)) {
+                        header = new DayHeader(d, new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date(c.time)));
+                        r.add(header);
                     }
+                    header.clips.add(c);
                     group.add(c);
                 }
                 if (!group.isEmpty()) r.add(group.toArray(new Storage.Clip[0]));
+                java.util.IdentityHashMap<Storage.Clip, Integer> idx = new java.util.IdentityHashMap<>();
+                for (int i = 0; i < picked.size(); i++) idx.put(picked.get(i), i);
                 handler.post(() -> {
+                    String anchor = null;
+                    int anchorTop = 0;
+                    ListView lv = clipList;
+                    if (keep && lv != null && lv.getChildCount() > 0) {
+                        int first = lv.getFirstVisiblePosition();
+                        if (first >= 0 && first < rows.size()) anchor = keyOf(rows.get(first));
+                        anchorTop = lv.getChildAt(0).getTop();
+                    }
                     clips.clear();
                     clips.addAll(picked);
+                    indexOf.clear();
+                    indexOf.putAll(idx);
                     rows.clear();
                     rows.addAll(r);
+                    // Drop selections of clips that are gone (deleted, pruned, filtered out).
+                    java.util.Set<String> present = new java.util.HashSet<>();
+                    for (Storage.Clip c : picked) present.add(c.file.getPath());
+                    selected.retainAll(present);
+                    updateBatchBar();
                     notifyDataSetChanged();
+                    if (anchor != null && lv != null) {
+                        int at = rowOf(anchor);
+                        if (at >= 0) lv.setSelectionFromTop(at, anchorTop);
+                    }
                 });
             }).start();
+        }
+
+        /** A row's identity across reloads: its date, or the path of its first clip. */
+        private String keyOf(Object row) {
+            if (row instanceof DayHeader) return "D" + ((DayHeader) row).title;
+            Storage.Clip[] cs = (Storage.Clip[]) row;
+            return cs.length == 0 ? null : "C" + cs[0].file.getPath();
+        }
+
+        /** The row now holding the dated header or the clip named by {@code key}, or -1. */
+        int rowOf(String key) {
+            for (int i = 0; i < rows.size(); i++) {
+                Object r = rows.get(i);
+                if (key.startsWith("D") && r instanceof DayHeader && key.equals("D" + ((DayHeader) r).title)) return i;
+                if (key.startsWith("C") && r instanceof Storage.Clip[]) {
+                    for (Storage.Clip c : (Storage.Clip[]) r) if (key.equals("C" + c.file.getPath())) return i;
+                }
+            }
+            return -1;
         }
 
         @Override public int getCount() { return rows.size(); }
         @Override public Object getItem(int p) { return rows.get(p); }
         @Override public long getItemId(int p) { return p; }
         @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int p) { return rows.get(p) instanceof String ? 0 : 1; }
+        @Override public int getItemViewType(int p) { return rows.get(p) instanceof DayHeader ? 0 : 1; }
         @Override public boolean isEnabled(int p) { return false; }
 
         @Override
         public View getView(int p, View convert, ViewGroup parent) {
             Object item = rows.get(p);
             Context c = MainActivity.this;
-            if (item instanceof String) {
-                TextView t = Ui.text(c, (String) item, 19, Ui.SUB, true);
-                t.setPadding(4, 26, 4, 14);
-                return t;
+            if (item instanceof DayHeader) {
+                DayHeader h = (DayHeader) item;
+                LinearLayout row = new LinearLayout(c);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(4, 26, GAP, 14);
+                row.addView(Ui.text(c, h.title, 19, Ui.SUB, true), Ui.lp(0, -2, 1));
+                if (selecting) {
+                    boolean allNow = true;
+                    for (Storage.Clip clip : h.clips) if (!selected.contains(clip.file.getPath())) allNow = false;
+                    final boolean all = allNow;
+                    TextView pick = Ui.chip(c, all ? "取消全选" : "全选", false, Ui.BLUE);
+                    pick.setTextColor(Ui.BLUE);
+                    pick.setOnClickListener(v -> {
+                        for (Storage.Clip clip : h.clips) {
+                            if (all) selected.remove(clip.file.getPath());
+                            else selected.add(clip.file.getPath());
+                        }
+                        updateBatchBar();
+                        notifyDataSetChanged();
+                    });
+                    row.addView(pick);
+                }
+                // Keep the header as wide as the four cells so 全选 lines up with the last column.
+                row.setLayoutParams(new android.widget.AbsListView.LayoutParams(COLUMNS * (CELL_W + GAP), -2));
+                return row;
             }
             LinearLayout row = new LinearLayout(c);
             row.setPadding(0, 0, 0, GAP);
@@ -522,7 +1007,8 @@ public final class MainActivity extends Activity {
         }
 
         private View cell(Context c, Storage.Clip clip) {
-            FrameLayout cell = new FrameLayout(c);
+            Integer index = indexOf.get(clip);
+            ClipCell cell = new ClipCell(c, clip, index == null ? -1 : index);
             cell.setBackground(Ui.round(Ui.CARD, 16));
             cell.setClipToOutline(true);
             ImageView image = new ImageView(c);
@@ -559,11 +1045,27 @@ public final class MainActivity extends Activity {
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
             blp.setMargins(12, 12, 0, 0);
             cell.addView(badge, blp);
+            cell.addCheck();
 
             List<Storage.Clip> snapshot = new ArrayList<>(clips);
-            cell.setOnClickListener(v -> play(snapshot, clip));
+            cell.setOnClickListener(v -> {
+                if (selecting) toggle(clip);
+                else play(snapshot, clip);
+            });
             cell.setOnLongClickListener(v -> {
-                clipMenu(clip, this);
+                if (selecting) {
+                    // Long press then slide: select every clip the finger passes over.
+                    ViewGroup p = (ViewGroup) clipList.getParent();
+                    if (p instanceof DragSelectFrame) {
+                        int[] at = new int[2], frameAt = new int[2];
+                        v.getLocationInWindow(at);
+                        p.getLocationInWindow(frameAt);
+                        ((DragSelectFrame) p).start(cell.index, at[0] - frameAt[0] + v.getWidth() / 2f,
+                                at[1] - frameAt[1] + v.getHeight() / 2f);
+                    }
+                } else {
+                    clipMenu(clip, this);
+                }
                 return true;
             });
             return cell;

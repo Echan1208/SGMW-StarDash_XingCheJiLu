@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.sgmwstarlight.stardash"
-    android:versionCode="4"
-    android:versionName="0.1.3">
+    android:versionCode="5"
+    android:versionName="0.1.4">
 
     <!-- targetSdk 25 on purpose: TYPE_SYSTEM_ALERT windows sit above the SystemUI dock on this
          head unit, legacy storage lets us write /storage/emulated/0/StarDash, and the service may be

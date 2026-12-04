@@ -13,11 +13,11 @@ import java.util.Locale;
 /**
  * Side-rear warning while the left or right floating view is up (turn signal). On the same flattened
  * side-rear picture the view shows, it finds people, two-wheelers and vehicles, puts each on the ground
- * and follows it from look to look. It warns only for things that are close AND moving on their own:
- * the car's own motion (speed, and the turn from the steering angle) is taken out first, so parked cars,
- * pillars and reflective strips, which only seem to move because the car does, stay quiet.
- * While the car is stopped it also warns for movement close by. A warning flashes the view's outer edge
- * red and beeps on that side.
+ * and follows it from look to look. It warns only for things that are close, moving on their own, and
+ * keeping pace with the car or getting closer to it. The car's own motion (speed, and the turn from the
+ * steering angle) is taken out first, so parked cars, pillars and reflective strips, which only seem to
+ * move because the car does, stay quiet; people and vehicles moving away (getting farther from the
+ * camera) stay quiet too. A warning flashes the view's outer edge red and beeps on that side.
  */
 final class BlindSpot {
     private static final String TAG = "StarDash";
@@ -41,11 +41,11 @@ final class BlindSpot {
     /** A track needs this many looks over at least this long before its speed is trusted. */
     private static final int MIN_LOOKS = 3;
     private static final long MIN_SPAN_MS = 500, TRACK_WINDOW_MS = 1600, TRACK_LOST_MS = 1000;
-    /** Movement without a detection only counts while stopped, and only this close. */
-    private static final float MOTION_MAX_KMH = 2f;
-    private static final double MOTION_BEHIND = 6.0, MOTION_OUT = 3.0;
-    /** Motion grid (1/4 of the analysis picture each way). */
-    private static final int MW = DW / 4, MH = DH / 4;
+    /**
+     * Largest change of distance to the camera (m/s, + = moving away) that still counts as keeping pace;
+     * anything opening the gap faster is going away and does not warn.
+     */
+    private static final double MAX_OPENING = 0.3;
     /** One look every 300 ms: a look takes about 190 ms on this head unit's CPU. */
     private static final long PERIOD_MS = 300;
 
@@ -62,14 +62,15 @@ final class BlindSpot {
     /** One position of a followed object, in vehicle coordinates from the rear axle (X right, Z forward). */
     private static final class Sample {
         final long t;
-        final double x, z, v, w;
+        final double x, z, v, w, d;
 
-        Sample(long t, double x, double z, double v, double w) {
+        Sample(long t, double x, double z, double v, double w, double d) {
             this.t = t;
             this.x = x;
             this.z = z;
             this.v = v;
             this.w = w;
+            this.d = d;
         }
     }
 
@@ -89,17 +90,13 @@ final class BlindSpot {
         }
     }
 
-    /** Per side: the maps for the current custom-view adjustment, tracks, motion history and the alert. */
+    /** Per side: the maps for the current custom-view adjustment, tracks and the alert. */
     private static final class Side {
         final MirrorController.Side side;
         final int sign; // -1 left, +1 right: X of an object = sign * (CAM_X + outward)
         float[] tune;
         MirrorController.ViewMap map;
         MirrorController.Rays rays;
-        boolean[] zone;
-        int zoneCount;
-        byte[] prev;
-        int motionStreak;
         long lastSeq = -1, alertUntil;
         /**
          * Sound for this showing of the view (one turn signal): 0 not yet, 1 the first warning is sounding
@@ -227,8 +224,6 @@ final class BlindSpot {
     private static void clear(Side s) {
         s.soundStage = 0;
         s.state = State.NONE;
-        s.prev = null;
-        s.motionStreak = 0;
         s.alertUntil = 0;
         s.tracks.clear();
     }
@@ -271,7 +266,7 @@ final class BlindSpot {
                 t = new Track(g);
                 s.tracks.add(t);
             }
-            t.samples.add(new Sample(now, x, z, v, w));
+            t.samples.add(new Sample(now, x, z, v, w, Math.hypot(p[0], p[1])));
             t.name = Detector.name(b.cls);
             t.behind = p[0];
             t.out = p[1];
@@ -290,6 +285,9 @@ final class BlindSpot {
             double own = ownSpeed(t);
             if (own < MOVING[t.group]) continue;
             statMoving++;
+            // Only alongside (gap steady) or closing in; moving away does not warn.
+            double opening = rangeRate(t);
+            if (opening > MAX_OPENING) continue;
             boolean inZone = t.behind <= MAX_BEHIND && t.behind >= -1.0 && t.out >= MIN_OUT && t.out <= MAX_OUT;
             if (inZone && t.last().t == now) {
                 threat = true;
@@ -297,12 +295,10 @@ final class BlindSpot {
                 reasonSpeed = own;
             }
         }
-        boolean moving = motion(s);
-
-        if (threat || moving) {
+        if (threat) {
             if (now >= s.alertUntil) {
-                String what = reason != null ? String.format(Locale.US, "%s moving %.1f m/s at %.1f m behind, %.1f m out",
-                        reason.name, reasonSpeed, reason.behind, reason.out) : "movement nearby";
+                String what = String.format(Locale.US, "%s moving %.1f m/s, gap changing %+.1f m/s, at %.1f m behind, %.1f m out",
+                        reason.name, reasonSpeed, rangeRate(reason), reason.behind, reason.out);
                 Log.i(TAG, "bsd " + s.side + " alert: " + what + String.format(Locale.US, " (car %.0f km/h, steer %.0f)",
                         vehicle.speed(), vehicle.steer()));
             }
@@ -369,61 +365,36 @@ final class BlindSpot {
         return Math.hypot(vx - sx, vz - sz);
     }
 
-    /** Builds the analysis map, rays and the near-ground mask for the side's current custom-view adjustment. */
+    /** How fast the object's ground distance to the camera changes (m/s, + = moving away), by least squares. */
+    private static double rangeRate(Track t) {
+        List<Sample> ss = t.samples;
+        int n = ss.size();
+        if (n < 2) return 0;
+        long t0 = ss.get(0).t;
+        double mt = 0, md = 0;
+        for (Sample s : ss) {
+            mt += (s.t - t0) / 1000.0;
+            md += s.d;
+        }
+        mt /= n;
+        md /= n;
+        double stt = 0, std = 0;
+        for (Sample s : ss) {
+            double dt = (s.t - t0) / 1000.0 - mt;
+            stt += dt * dt;
+            std += dt * (s.d - md);
+        }
+        return stt <= 0 ? 0 : std / stt;
+    }
+
+    /** Builds the analysis map and rays for the side's current custom-view adjustment. */
     private void prepare(Side s) {
         float[] t = config.sideTune(s.side.name());
         if (s.map != null && java.util.Arrays.equals(t, s.tune)) return;
         s.tune = t;
         s.map = MirrorController.sideMap(s.side, t[0], t[1], t[2], DW, DH);
         s.rays = MirrorController.sideRays(s.side, t[0], t[1], t[2], DW, DH);
-        s.zone = new boolean[MW * MH];
-        s.zoneCount = 0;
-        for (int y = 0; y < MH; y++) {
-            for (int x = 0; x < MW; x++) {
-                double[] g = s.rays.ground(x * 4 + 1.5, y * 4 + 1.5, CAM_HEIGHT);
-                boolean in = g != null && g[0] <= MOTION_BEHIND && g[0] >= -1.0 && g[1] >= MIN_OUT && g[1] <= MOTION_OUT;
-                s.zone[y * MW + x] = in;
-                if (in) s.zoneCount++;
-            }
-        }
-        s.prev = null;
         s.tracks.clear();
-        Log.i(TAG, "bsd " + s.side + " map ready, near ground " + s.zoneCount + " of " + (MW * MH) + " cells");
-    }
-
-    /**
-     * Movement close by since the last look, only while the car is stopped (so nothing moves just because
-     * the car does). A uniform brightness change (the turn signal lamp lighting the ground) is subtracted
-     * first; a change must cover 6% of the area for three looks in a row (about a second).
-     */
-    private boolean motion(Side s) {
-        byte[] cur = new byte[MW * MH];
-        for (int y = 0; y < MH; y++) {
-            int row = (y * 4 + 1) * DW;
-            for (int x = 0; x < MW; x++) {
-                int p = (row + x * 4 + 1) * 4;
-                int g = (rgba.get(p + 1) & 0xff) + (rgba.get(p + 5) & 0xff) + (rgba.get(p + DW * 4 + 1) & 0xff)
-                        + (rgba.get(p + DW * 4 + 5) & 0xff);
-                cur[y * MW + x] = (byte) (g >> 2);
-            }
-        }
-        byte[] prev = s.prev;
-        s.prev = cur;
-        if (prev == null || s.zoneCount == 0 || vehicle.speed() >= MOTION_MAX_KMH) {
-            s.motionStreak = 0;
-            return false;
-        }
-        long sum = 0;
-        for (int i = 0; i < cur.length; i++) if (s.zone[i]) sum += (cur[i] & 0xff) - (prev[i] & 0xff);
-        int shift = (int) (sum / s.zoneCount);
-        int changed = 0;
-        for (int i = 0; i < cur.length; i++) {
-            if (!s.zone[i]) continue;
-            int d = (cur[i] & 0xff) - (prev[i] & 0xff) - shift;
-            if (d > 25 || d < -25) changed++;
-        }
-        boolean now = changed >= Math.max(10, s.zoneCount * 6 / 100);
-        s.motionStreak = now ? s.motionStreak + 1 : 0;
-        return s.motionStreak >= 3;
+        Log.i(TAG, "bsd " + s.side + " map ready");
     }
 }
