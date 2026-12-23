@@ -2,6 +2,7 @@ package com.sgmwstarlight.stardash;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.Window;
@@ -33,15 +34,25 @@ public final class SentryInfoActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
+        build();
+    }
+
+    /** The car switched between day and night. */
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        build();
+    }
+
+    private void build() {
+        Ui.follow(this);
+        Ui.window(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Ui.BG);
-        root.setFitsSystemWindows(true);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(40, 28, 40, 28);
+        Ui.padStatusBar(root);
 
         TextView title = Ui.text(this, "哨兵模式", 40, Ui.TEXT, true);
         root.addView(title, Ui.lp(CONTENT_W, -2));
@@ -74,7 +85,7 @@ public final class SentryInfoActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER);
         buttons.setMinimumHeight(110);
-        TextView start = Ui.button(this, "开启停车哨兵模式", Ui.GREEN, Ui.BG);
+        TextView start = Ui.button(this, "开启停车哨兵模式", Ui.GREEN, Ui.ON_ACCENT);
         start.setOnClickListener(v -> {
             startActivity(new Intent(this, SentryActivity.class));
             finish();

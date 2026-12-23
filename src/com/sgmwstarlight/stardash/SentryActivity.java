@@ -298,7 +298,7 @@ public final class SentryActivity extends Activity {
 
         RecIcon(Context c) {
             super(c);
-            p.setColor(Ui.RED);
+            p.setColor(Ui.DARK_RED);
         }
 
         void setRunning(boolean on) {

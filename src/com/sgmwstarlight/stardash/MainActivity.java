@@ -4,8 +4,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,23 +43,31 @@ public final class MainActivity extends Activity {
     private final TextView[] nav = new TextView[SHOW_SIGNALS ? 4 : 3];
     private int page = -1;
     private Runnable pageTicker;
+    /** Palette the views on screen were built with, and whether they are being rebuilt for the other one. */
+    private boolean builtNight, restyling, resumed;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
         RecorderService.start(this, null);
+        build();
+        show(0);
+    }
+
+    /** The side bar and the empty page area, in the car's current day or night colours. */
+    private void build() {
+        Ui.follow(this);
+        builtNight = Ui.night;
+        Ui.window(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
-        root.setBackgroundColor(Ui.BG);
-        root.setFitsSystemWindows(true);
 
         LinearLayout side = new LinearLayout(this);
         side.setOrientation(LinearLayout.VERTICAL);
         side.setPadding(24, 32, 24, 24);
+        Ui.padStatusBar(side);
         TextView title = Ui.text(this, "行车记录", 28, Ui.TEXT, true);
         side.addView(title);
         side.addView(Ui.space(this, 40));
@@ -72,15 +84,47 @@ public final class MainActivity extends Activity {
         root.addView(side, Ui.lp(250, ViewGroup.LayoutParams.MATCH_PARENT));
 
         content = new FrameLayout(this);
-        content.setPadding(8, 28, 32, 28);
+        content.setPadding(8, 0, 32, 28); // each page adds the space at its top, see show()
         root.addView(content, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         setContentView(root);
-        show(0);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (resumed) followTheme(); // otherwise onResume does it
+    }
+
+    /**
+     * The car switched between day and night: rebuild in the new colours, on the same page and at the same
+     * spot. The activity itself stays, so open dialogs, running work and a clip selection are not lost.
+     * Returns whether it had to.
+     */
+    private boolean followTheme() {
+        Ui.follow(this);
+        if (Ui.night == builtNight) return false;
+        if (Build.VERSION.SDK_INT >= 29) getTheme().rebase();
+        if (datePopup != null) datePopup.dismiss();
+        int p = page;
+        int settingsY = p == 2 && settingsScroll != null ? settingsScroll.getScrollY() : 0;
+        ListView oldList = p == 1 ? clipList : null;
+        int first = oldList == null ? 0 : oldList.getFirstVisiblePosition();
+        int top = oldList == null || oldList.getChildCount() == 0 ? 0 : oldList.getChildAt(0).getTop();
+        build();
+        page = -1;
+        restyling = true;
+        show(p);
+        restyling = false;
+        if (oldList != null) clipList.setSelectionFromTop(first, top);
+        if (p == 2) scrollSettings(settingsY);
+        return true;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        boolean rebuilt = followTheme();
         if (!permissionsAsked) {
             permissionsAsked = true;
             // Try the head unit's own adb first; show the system dialog only for what is still missing.
@@ -99,6 +143,8 @@ public final class MainActivity extends Activity {
         if (page == 1 && clipAdapter != null) {
             // Back from the player: refresh the list but stay where the user was.
             clipAdapter.load(true);
+        } else if (rebuilt) {
+            // The theme changed while another page was in front; this one is fresh already.
         } else if (page == 2) {
             // Back from e.g. the custom floating view page: refresh, keeping the scroll position.
             rebuildSettings();
@@ -112,6 +158,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         stopTicker();
         Recorder r = recorder();
         if (r != null) r.previewWanted = false;
@@ -143,17 +190,40 @@ public final class MainActivity extends Activity {
         stopTicker();
         for (int i = 0; i < nav.length; i++) {
             nav[i].setTextColor(i == index ? Ui.TEXT : Ui.SUB);
-            nav[i].setBackground(i == index ? Ui.round(Ui.CARD2, 14) : null);
+            nav[i].setBackground(i == index ? Ui.round(Ui.PICK, 14) : null);
         }
         content.removeAllViews();
         Recorder r = recorder();
         if (r != null) r.previewWanted = index == 0;
+        View view;
         switch (index) {
-            case 0: content.addView(homePage()); break;
-            case 1: content.addView(clipsPage()); break;
-            case 2: content.addView(settingsPage()); break;
-            default: content.addView(signalsPage());
+            case 0: view = homePage(); break;
+            case 1: view = clipsPage(); break;
+            case 2: view = settingsPage(); break;
+            default: view = signalsPage();
         }
+        view.setPadding(0, PAGE_TOP, 0, 0);
+        Ui.padStatusBar(view);
+        content.addView(view);
+        if (index == 2) content.addView(topFade(), new FrameLayout.LayoutParams(-1, 0));
+        content.requestApplyInsets();
+    }
+
+    /** Space between the status bar and a page's first row. */
+    private static final int PAGE_TOP = 28;
+
+    /** Settings scroll up to the top of the screen; this fades them out below the status bar's icons. */
+    private View topFade() {
+        View fade = new View(this);
+        int clear = Ui.BG & 0xffffff;
+        fade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{Ui.BG, Ui.BG, Ui.BG, clear}));
+        fade.setOnApplyWindowInsetsListener((v, insets) -> {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            lp.height = insets.getSystemWindowInsetTop() + PAGE_TOP;
+            v.setLayoutParams(lp);
+            return insets;
+        });
+        return fade;
     }
 
     private void tick(Runnable r, long ms) {
@@ -206,7 +276,8 @@ public final class MainActivity extends Activity {
         TextView file = Ui.text(this, "", 16, Ui.SUB, false);
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(60);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.GREEN));
+        progress.setProgressTintList(ColorStateList.valueOf(Ui.GREEN));
+        if (!Ui.night) progress.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.SUB));
         TextView stats = Ui.text(this, "", 17, Ui.TEXT, false);
         stats.setLineSpacing(6, 1);
         TextView error = Ui.text(this, "", 15, Ui.AMBER, false);
@@ -323,7 +394,7 @@ public final class MainActivity extends Activity {
             error.setText(noStorage ? "缺少存储权限，录像无法保存（见下方说明）" : r.lastError);
             toggle.setText(r.recordingWanted() ? "停止录制" : "开始录制");
             toggle.setBackground(Ui.round(r.recordingWanted() ? Ui.CARD2 : Ui.GREEN, 14));
-            toggle.setTextColor(r.recordingWanted() ? Ui.RED : Ui.BG);
+            toggle.setTextColor(r.recordingWanted() ? Ui.RED : Ui.ON_ACCENT);
         }, 500);
         return row;
     }
@@ -353,7 +424,7 @@ public final class MainActivity extends Activity {
         list.setLineSpacing(4, 1);
         card.addView(list, Ui.margins(Ui.lp(-1, -2), 0, 8, 0, 0));
         if (anyRuntime) {
-            TextView grant = Ui.button(this, "授予权限", Ui.AMBER, Ui.BG);
+            TextView grant = Ui.button(this, "授予权限", Ui.AMBER, Ui.ON_ACCENT);
             grant.setOnClickListener(v -> askPermissions());
             card.addView(grant, Ui.margins(Ui.lp(-1, -2), 0, 14, 0, 0));
         }
@@ -401,8 +472,11 @@ public final class MainActivity extends Activity {
 
     private View clipsPage() {
         if (thumbs == null) thumbs = new Thumbs(this);
-        selecting = false;
-        selected.clear();
+        boolean keep = restyling && clipAdapter != null;
+        if (!keep) {
+            selecting = false;
+            selected.clear();
+        }
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
@@ -411,7 +485,7 @@ public final class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout chips = new LinearLayout(this);
         String[][] filters = {{"ALL", "全部"}, {"DRIVE", "行车"}, {"PARKING", "停车缩时"}, {"EVENT", "停车事件"}, {"LOCKED", "已锁定"}};
-        ClipAdapter adapter = new ClipAdapter();
+        ClipAdapter adapter = keep ? clipAdapter : new ClipAdapter();
         clipAdapter = adapter;
         List<TextView> chipViews = new ArrayList<>();
         for (String[] f : filters) {
@@ -420,7 +494,7 @@ public final class MainActivity extends Activity {
                 filter = f[0];
                 for (int i = 0; i < chipViews.size(); i++) {
                     boolean on = filters[i][0].equals(filter);
-                    chipViews.get(i).setTextColor(on ? Ui.BG : Ui.SUB);
+                    chipViews.get(i).setTextColor(on ? Ui.ON_ACCENT : Ui.SUB);
                     chipViews.get(i).setBackground(on ? Ui.round(Ui.GREEN, 12) : Ui.outline(Ui.LINE, 12));
                 }
                 adapter.load();
@@ -459,7 +533,7 @@ public final class MainActivity extends Activity {
         frame.addView(list, new FrameLayout.LayoutParams(-1, -1));
         col.addView(frame, Ui.margins(Ui.lp(-1, 0, 1), 0, 12, 0, 0));
         updateBatchBar();
-        adapter.load();
+        if (!keep) adapter.load();
         return col;
     }
 
@@ -500,7 +574,7 @@ public final class MainActivity extends Activity {
         if (chosen.isEmpty()) return;
         int locked = 0;
         for (Storage.Clip c : chosen) if (c.type.equals("LOCKED")) locked++;
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this, Ui.dialogTheme())
                 .setTitle("删除 " + chosen.size() + " 个片段")
                 .setMessage("删除后无法恢复" + (locked > 0 ? "，其中 " + locked + " 个是已锁定的片段" : "") + "。确定删除吗？")
                 .setPositiveButton("删除", (d, w) -> new Thread(() -> {
@@ -658,13 +732,14 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private android.widget.PopupWindow datePopup;
     /** Month shown in the date picker, and the day last picked (yyyyMMdd). */
     private java.util.Calendar pickerMonth;
     private String pickedDay;
 
     /**
-     * 选择日期: a month calendar under the button. Days with recordings are white, the others dim; the
-     * picked day has a translucent white circle. Picking a day scrolls the list to that day's header.
+     * 选择日期: a month calendar under the button. Days with recordings are bright, the others dim; the
+     * picked day has a translucent circle. Picking a day scrolls the list to that day's header.
      */
     private void showDatePicker(View anchor) {
         if (clipAdapter == null) return;
@@ -695,9 +770,10 @@ public final class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(22, 16, 22, 20);
         android.widget.PopupWindow popup = new android.widget.PopupWindow(panel, -2, -2, true);
-        popup.setBackgroundDrawable(Ui.round(Ui.CARD2, 18));
+        popup.setBackgroundDrawable(Ui.round(Ui.POPUP, 18));
         popup.setOutsideTouchable(true);
         popup.setElevation(12);
+        datePopup = popup;
         Runnable[] build = new Runnable[1];
         build[0] = () -> {
             panel.removeAllViews();
@@ -750,12 +826,12 @@ public final class MainActivity extends Activity {
                 c.set(java.util.Calendar.DAY_OF_MONTH, day);
                 String key = ymd.format(c.getTime());
                 DayHeader h = days.get(key);
-                TextView t = Ui.text(this, String.valueOf(day), 18, h != null ? Ui.TEXT : Color.rgb(78, 86, 98), h != null);
+                TextView t = Ui.text(this, String.valueOf(day), 18, h != null ? Ui.TEXT : Ui.FAINT, h != null);
                 t.setGravity(Gravity.CENTER);
                 if (key.equals(selectedDay)) {
-                    android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
-                    dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                    dot.setColor(Color.argb(70, 255, 255, 255));
+                    GradientDrawable dot = new GradientDrawable();
+                    dot.setShape(GradientDrawable.OVAL);
+                    dot.setColor(Ui.night ? Color.argb(70, 255, 255, 255) : Color.argb(36, 0, 0, 0));
                     dot.setSize(46, 46);
                     android.graphics.drawable.InsetDrawable inset = new android.graphics.drawable.InsetDrawable(dot,
                             (CAL_CELL - 46) / 2, (CAL_CELL - 8 - 46) / 2, (CAL_CELL - 46) / 2, (CAL_CELL - 8 - 46) / 2);
@@ -801,7 +877,7 @@ public final class MainActivity extends Activity {
 
     private void clipMenu(Storage.Clip clip, ClipAdapter adapter) {
         boolean locked = clip.type.equals("LOCKED");
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this, Ui.dialogTheme())
                 .setTitle(clip.file.getName())
                 .setItems(new String[]{locked ? "解除锁定" : "锁定（不被覆盖）", "删除"}, (d, which) -> {
                     if (which == 0) {
@@ -809,7 +885,7 @@ public final class MainActivity extends Activity {
                         else Storage.lock(clip.file);
                         adapter.load(true);
                     } else {
-                        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        new AlertDialog.Builder(this, Ui.dialogTheme())
                                 .setMessage("删除后无法恢复，确定删除这个片段吗？")
                                 .setPositiveButton("删除", (d2, w2) -> {
                                     Storage.delete(clip.file);
@@ -858,11 +934,11 @@ public final class MainActivity extends Activity {
             boolean on = selected.contains(clip.file.getPath());
             check.setVisibility(selecting ? View.VISIBLE : View.GONE);
             check.setText(on ? "✓" : "");
-            android.graphics.drawable.GradientDrawable dot = Ui.round(on ? Ui.BLUE : Color.argb(110, 0, 0, 0), 20);
+            GradientDrawable dot = Ui.round(on ? Ui.BLUE : Color.argb(110, 0, 0, 0), 20);
             dot.setStroke(3, Color.WHITE);
             check.setBackground(dot);
             if (selecting && on) {
-                android.graphics.drawable.GradientDrawable fg = new android.graphics.drawable.GradientDrawable();
+                GradientDrawable fg = new GradientDrawable();
                 fg.setCornerRadius(16);
                 fg.setStroke(5, Ui.BLUE);
                 setForeground(fg);
@@ -1009,7 +1085,7 @@ public final class MainActivity extends Activity {
         private View cell(Context c, Storage.Clip clip) {
             Integer index = indexOf.get(clip);
             ClipCell cell = new ClipCell(c, clip, index == null ? -1 : index);
-            cell.setBackground(Ui.round(Ui.CARD, 16));
+            cell.setBackground(Ui.round(Ui.night ? Ui.CARD : Ui.CARD2, 16)); // seen until the thumbnail is in
             cell.setClipToOutline(true);
             ImageView image = new ImageView(c);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1020,8 +1096,8 @@ public final class MainActivity extends Activity {
             LinearLayout bottom = new LinearLayout(c);
             bottom.setGravity(Gravity.CENTER_VERTICAL);
             bottom.setPadding(18, 30, 18, 14);
-            android.graphics.drawable.GradientDrawable shade = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
+            GradientDrawable shade = new GradientDrawable(
+                    GradientDrawable.Orientation.BOTTOM_TOP,
                     new int[]{Color.argb(230, 0, 0, 0), Color.argb(0, 0, 0, 0)});
             bottom.setBackground(shade);
             String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(clip.time));
@@ -1039,7 +1115,7 @@ public final class MainActivity extends Activity {
                 case "LOCKED": label = "🔒 " + (name.contains("_E") ? "事件" : name.contains("_P") ? "缩时" : "行车"); color = Ui.RED; break;
                 default: label = "行车"; color = Ui.GREEN;
             }
-            TextView badge = Ui.text(c, label, 14, Ui.BG, true);
+            TextView badge = Ui.text(c, label, 14, Ui.ON_ACCENT, true);
             badge.setPadding(12, 4, 12, 4);
             badge.setBackground(Ui.round(color, 9));
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
@@ -1078,6 +1154,7 @@ public final class MainActivity extends Activity {
 
     private View settingsPage() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false); // scrolled rows run on to the top of the screen
         settingsScroll = scroll;
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1144,8 +1221,23 @@ public final class MainActivity extends Activity {
             tests.addView(b, Ui.margins(Ui.lp(-2, -2), 0, 0, 14, 0));
         }
         mir.addView(tests, Ui.margins(Ui.lp(-1, -2), 0, 16, 0, 0));
+        mir.addView(author(), Ui.margins(Ui.lp(-1, -2), 0, 26, 0, 0));
         col.addView(Ui.space(this, 40));
         return scroll;
+    }
+
+    /** GitHub mark and the author's name, faint, at the very bottom of the last box. */
+    private View author() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        row.setAlpha(0.4f);
+        ImageView mark = new ImageView(this);
+        // The build makes no R class, so look the drawable up by name.
+        mark.setImageResource(getResources().getIdentifier("ic_github", "drawable", getPackageName()));
+        mark.setImageTintList(ColorStateList.valueOf(Ui.TEXT));
+        row.addView(mark, Ui.lp(24, 24));
+        row.addView(Ui.text(this, "Echan1208", 18, Ui.TEXT, false), Ui.margins(Ui.lp(-2, -2), 12, 0, 0, 0));
+        return row;
     }
 
     interface IntSink { void set(int v); }
@@ -1210,11 +1302,11 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmFormat(UsbStorage.Vol vol) {
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this, Ui.dialogTheme())
                 .setTitle("格式化U盘")
                 .setMessage("将把U盘（" + Ui.size(vol.total) + "）格式化为 FAT32，U盘上的所有文件（包括已转存的录像）都会被清除且无法恢复。确定格式化吗？")
                 .setPositiveButton("格式化", (d, w) -> {
-                    AlertDialog wait = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    AlertDialog wait = new AlertDialog.Builder(this, Ui.dialogTheme())
                             .setMessage("正在格式化U盘，请勿拔出…")
                             .setCancelable(false)
                             .show();
@@ -1237,6 +1329,10 @@ public final class MainActivity extends Activity {
         int y = settingsScroll == null ? 0 : settingsScroll.getScrollY();
         page = -1;
         show(2);
+        scrollSettings(y);
+    }
+
+    private void scrollSettings(int y) {
         ScrollView sv = settingsScroll;
         if (sv != null) sv.post(() -> sv.scrollTo(0, y));
     }
@@ -1244,7 +1340,7 @@ public final class MainActivity extends Activity {
     /** A message the user should not miss (a toast is easy to overlook while the page changes). */
     private void notice(String title, String message) {
         if (isFinishing()) return;
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this, Ui.dialogTheme())
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("知道了", null)
@@ -1276,9 +1372,11 @@ public final class MainActivity extends Activity {
         LinearLayout row = rowBase(card, title, sub);
         Switch sw = new Switch(this);
         sw.setChecked(on);
-        sw.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
-        sw.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{Ui.GREEN, Ui.LINE}));
+        // The track is drawn faint, so on a white card the thumb carries the colour instead.
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        int off = Color.rgb(146, 155, 168);
+        sw.setThumbTintList(Ui.night ? ColorStateList.valueOf(Color.WHITE) : new ColorStateList(states, new int[]{Ui.GREEN, off}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{Ui.GREEN, Ui.night ? Ui.LINE : off}));
         sw.setOnCheckedChangeListener((b, v) -> sink.set(v));
         row.addView(sw);
     }
@@ -1323,7 +1421,7 @@ public final class MainActivity extends Activity {
             c.setOnClickListener(v -> {
                 if (!check.accept(index)) return;
                 for (int j = 0; j < chips.size(); j++) {
-                    chips.get(j).setTextColor(j == index ? Ui.BG : Ui.SUB);
+                    chips.get(j).setTextColor(j == index ? Ui.ON_ACCENT : Ui.SUB);
                     chips.get(j).setBackground(j == index ? Ui.round(Ui.GREEN, 12) : Ui.outline(Ui.LINE, 12));
                 }
             });

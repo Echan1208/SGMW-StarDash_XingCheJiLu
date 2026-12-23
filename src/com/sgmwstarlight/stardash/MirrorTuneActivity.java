@@ -2,6 +2,7 @@ package com.sgmwstarlight.stardash;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -45,7 +46,8 @@ public final class MirrorTuneActivity extends Activity {
     private MirrorController.Side side = MirrorController.Side.LEFT;
     private float pan, up, rot;
 
-    private PreviewView preview;
+    private volatile PreviewView preview;
+    private boolean builtNight;
     private PlaceBox placeBox;
     private TextView title, values, switchBtn;
     private volatile MirrorController.ViewMap map;
@@ -57,16 +59,33 @@ public final class MirrorTuneActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
         config = new Config(this);
+        build();
+        setSide(MirrorController.Side.LEFT);
+    }
+
+    /** The car switched between day and night: same side and adjustment, new colours. */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        Ui.follow(this);
+        if (Ui.night == builtNight) return;
+        handler.removeCallbacksAndMessages(null); // a held button is gone with the old views
+        build();
+        showSide();
+        values.setText(describe());
+    }
+
+    private void build() {
+        Ui.follow(this);
+        builtNight = Ui.night;
+        Ui.window(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Ui.BG);
-        root.setFitsSystemWindows(true);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(32, 20, 32, 20);
+        Ui.padStatusBar(root);
 
         // Top bar: back, title, current adjustment.
         FrameLayout top = new FrameLayout(this);
@@ -115,7 +134,6 @@ public final class MirrorTuneActivity extends Activity {
         root.addView(bottom, Ui.margins(Ui.lp(-2, -2), 0, 16, 0, 0));
 
         setContentView(root);
-        setSide(MirrorController.Side.LEFT);
     }
 
     private static final int PREVIEW_W = 880, PREVIEW_H = PREVIEW_W * H / W;
@@ -229,13 +247,17 @@ public final class MirrorTuneActivity extends Activity {
         pan = t[0];
         up = t[1];
         rot = t[2];
-        boolean left = s == MirrorController.Side.LEFT;
-        title.setText("自定义悬浮画面 · " + (left ? "左后方" : "右后方"));
-        switchBtn.setText(left ? "切换至右画面" : "切换至左画面");
-        preview.label = left ? "左后方" : "右后方";
+        showSide();
         map = null;
         preview.clear();
         rebuild();
+    }
+
+    private void showSide() {
+        boolean left = side == MirrorController.Side.LEFT;
+        title.setText("自定义悬浮画面 · " + (left ? "左后方" : "右后方"));
+        switchBtn.setText(left ? "切换至右画面" : "切换至左画面");
+        preview.label = left ? "左后方" : "右后方";
     }
 
     /** Saves the adjustment and rebuilds the preview map in the background. */
@@ -389,7 +411,7 @@ public final class MirrorTuneActivity extends Activity {
         }
 
         void setDark(boolean dark) {
-            paint.setColor(dark ? Ui.BG : Color.WHITE);
+            paint.setColor(dark ? Ui.DARK_BG : Color.WHITE);
             invalidate();
         }
 

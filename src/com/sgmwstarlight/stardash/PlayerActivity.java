@@ -2,12 +2,15 @@ package com.sgmwstarlight.stardash;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.SurfaceTexture;
+import android.graphics.drawable.ColorDrawable;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Handler;
@@ -54,7 +57,10 @@ public final class PlayerActivity extends Activity {
     // Zoom state: scale relative to "whole frame fits the screen", and pan offset in view pixels.
     private float zoom = 1f, panX, panY;
 
-    private View controls, back;
+    private FrameLayout root;
+    private View controls;
+    private IconView back;
+    private boolean builtNight;
     private TextView title, timeNow, timeTotal, speedBtn, lockBtn;
     private IconView playBtn;
     private SeekBar seek;
@@ -75,8 +81,7 @@ public final class PlayerActivity extends Activity {
             return;
         }
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root = new FrameLayout(this);
         root.setFitsSystemWindows(true);
 
         texture = new TextureView(this);
@@ -107,15 +112,13 @@ public final class PlayerActivity extends Activity {
         });
 
         // Back button, floating in the top-left corner.
-        IconView backIcon = new IconView(this, IconView.BACK);
-        backIcon.setBackground(Ui.round(Color.argb(170, 20, 24, 30), 32));
-        backIcon.setOnClickListener(v -> finish());
+        back = new IconView(this, IconView.BACK);
+        back.setOnClickListener(v -> finish());
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(64, 64, Gravity.TOP | Gravity.LEFT);
         blp.setMargins(24, 24, 0, 0);
-        root.addView(backIcon, blp);
-        back = backIcon;
+        root.addView(back, blp);
 
-        root.addView(buildControls(), centeredBottom());
+        addControls();
         setContentView(root);
 
         // Taps toggle the controls; pinch zooms; drag pans while zoomed; double tap zooms into one camera.
@@ -175,10 +178,45 @@ public final class PlayerActivity extends Activity {
 
     // ------------------------------------------------------------------ controls
 
+    /** The car switched between day and night: recolour the controls while the clip plays on. */
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        Ui.follow(this);
+        if (controls == null || Ui.night == builtNight) return;
+        CharSequence name = title.getText(), now = timeNow.getText(), total = timeTotal.getText(),
+                rate = speedBtn.getText(), lock = lockBtn.getText();
+        int max = seek.getMax(), at = seek.getProgress();
+        controls.animate().cancel();
+        root.removeView(controls);
+        dragging = false;
+        addControls();
+        title.setText(name);
+        timeNow.setText(now);
+        timeTotal.setText(total);
+        speedBtn.setText(rate);
+        lockBtn.setText(lock);
+        seek.setMax(max);
+        seek.setProgress(at);
+        updatePlay();
+        setControls(controlsShown);
+    }
+
+    /** The controls in the car's current day or night colours, on black at night and light grey by day. */
+    private void addControls() {
+        Ui.follow(this);
+        builtNight = Ui.night;
+        Ui.window(this);
+        if (Ui.night) getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+        back.setBackground(Ui.round(Ui.night ? Color.argb(170, 20, 24, 30) : Color.argb(215, 255, 255, 255), 32));
+        back.recolor();
+        root.addView(buildControls(), centeredBottom());
+    }
+
     private View buildControls() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(Ui.round(Color.argb(205, 20, 24, 30), 26));
+        box.setBackground(Ui.round(Ui.night ? Color.argb(205, 20, 24, 30) : Color.argb(232, 255, 255, 255), 26));
         box.setPadding(28, 12, 28, 14);
 
         title = Ui.text(this, "", 14, Ui.SUB, false);
@@ -206,8 +244,9 @@ public final class PlayerActivity extends Activity {
         timeNow = Ui.text(this, "0:00", 15, Ui.TEXT, false);
         timeTotal = Ui.text(this, "0:00", 15, Ui.SUB, false);
         seek = new SeekBar(this);
-        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.GREEN));
-        seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.GREEN));
+        seek.setProgressTintList(ColorStateList.valueOf(Ui.GREEN));
+        seek.setThumbTintList(ColorStateList.valueOf(Ui.GREEN));
+        if (!Ui.night) seek.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.SUB));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar s, int p, boolean user) {
@@ -454,8 +493,13 @@ public final class PlayerActivity extends Activity {
         IconView(Context c, int kind) {
             super(c);
             this.kind = kind;
-            paint.setColor(Color.WHITE);
+            paint.setColor(Ui.ICON);
             setClickable(true);
+        }
+
+        void recolor() {
+            paint.setColor(Ui.ICON);
+            invalidate();
         }
 
         void setKind(int k) {

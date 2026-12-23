@@ -42,16 +42,16 @@ final class PlaceBox extends FrameLayout {
         wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
 
         GradientDrawable bg = Ui.round(Color.argb(170, 0, 0, 0), 16);
-        bg.setStroke(4, Ui.BLUE);
+        bg.setStroke(4, Ui.DARK_BLUE);
         setBackground(bg);
 
         String name = side == MirrorController.Side.LEFT ? "左后方" : "右后方";
-        TextView tip = Ui.text(c, name + " · 拖动方框调整位置", 15, Ui.TEXT, false);
+        TextView tip = Ui.text(c, name + " · 拖动方框调整位置", 15, Ui.DARK_TEXT, false);
         LayoutParams tlp = new LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         tlp.setMargins(16, 12, 0, 0);
         addView(tip, tlp);
 
-        TextView close = Ui.text(c, "✕", 22, Ui.SUB, true);
+        TextView close = Ui.text(c, "✕", 22, Ui.DARK_SUB, true);
         close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> close());
         addView(close, new LayoutParams(56, 56, Gravity.TOP | Gravity.RIGHT));
@@ -63,7 +63,7 @@ final class PlaceBox extends FrameLayout {
         String[] names = {"小", "中", "大"};
         for (int i = 0; i < 3; i++) {
             final int index = i;
-            TextView chip = Ui.text(c, names[i], 20, Ui.SUB, true);
+            TextView chip = Ui.text(c, names[i], 20, Ui.DARK_SUB, true);
             chip.setGravity(Gravity.CENTER);
             chip.setOnClickListener(v -> setSize(index));
             chips[i] = chip;
@@ -71,11 +71,11 @@ final class PlaceBox extends FrameLayout {
         }
         centre.addView(sizes);
         LinearLayout buttons = new LinearLayout(c);
-        TextView save = Ui.button(c, "保存", Ui.GREEN, Ui.BG);
+        TextView save = Ui.button(c, "保存", Ui.DARK_GREEN, Ui.DARK_BG);
         save.setTextSize(18);
         save.setPadding(0, 0, 0, 0);
         save.setOnClickListener(v -> save());
-        TextView reset = Ui.button(c, "恢复默认", Ui.CARD2, Ui.AMBER);
+        TextView reset = Ui.button(c, "恢复默认", Ui.DARK_CARD2, Ui.DARK_AMBER);
         reset.setTextSize(18);
         reset.setPadding(0, 0, 0, 0);
         reset.setOnClickListener(v -> resetDefault());
@@ -128,8 +128,8 @@ final class PlaceBox extends FrameLayout {
 
     private void markChips() {
         for (int i = 0; i < chips.length; i++) {
-            chips[i].setTextColor(i == size ? Ui.BG : Ui.TEXT);
-            chips[i].setBackground(i == size ? Ui.round(Ui.BLUE, 12) : Ui.round(Color.argb(150, 60, 68, 80), 12));
+            chips[i].setTextColor(i == size ? Ui.DARK_BG : Ui.DARK_TEXT);
+            chips[i].setBackground(i == size ? Ui.round(Ui.DARK_BLUE, 12) : Ui.round(Color.argb(150, 60, 68, 80), 12));
         }
     }
 
