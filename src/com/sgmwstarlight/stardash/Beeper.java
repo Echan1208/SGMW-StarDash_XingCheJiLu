@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -159,7 +160,10 @@ final class Beeper {
     /** 16-bit PCM WAV (mono or stereo, any rate) mixed to mono; rate in r[0]. Null if not that format. */
     private static short[] readWav(java.io.File f, int[] r) {
         try {
-            byte[] d = java.nio.file.Files.readAllBytes(f.toPath());
+            byte[] d = new byte[(int) f.length()];
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(f))) {
+                in.readFully(d);
+            }
             java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(d).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             if (d.length < 44 || b.getInt(0) != 0x46464952 || b.getInt(8) != 0x45564157) return null; // RIFF WAVE
             int pos = 12, channels = 0, bits = 0, rate = 0;
@@ -193,7 +197,7 @@ final class Beeper {
 
     /** The car keeps a bus muted unless someone holds focus; ask for a short, ducking focus. */
     private void takeFocus() {
-        if (audio == null) return;
+        if (audio == null || Build.VERSION.SDK_INT < 26) return; // AudioFocusRequest is new in Android 8
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)

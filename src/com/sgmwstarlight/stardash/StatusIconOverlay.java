@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.res.Resources;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -113,7 +114,7 @@ final class StatusIconOverlay {
      * 1x1 transparent window at app level reports whether the status bar is currently shown.
      */
     private void ensureProbe() {
-        if (probe != null) return;
+        if (probe != null || Build.VERSION.SDK_INT < 30) return; // the insets below are new in Android 11
         probe = new android.view.View(context);
         probe.setOnApplyWindowInsetsListener((v, insets) -> {
             setStatusBarVisible(insets.isVisible(android.view.WindowInsets.Type.statusBars()));

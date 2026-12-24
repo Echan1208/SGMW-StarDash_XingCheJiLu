@@ -4,21 +4,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Runs a shell command as root through the head unit's own adbd on 127.0.0.1:5557 (ro.adb.secure=0, so
- * no key is needed). Used only for what an app cannot do itself: formatting the USB stick, and writing to
- * it if the app's own access is refused. Speaks the plain adb wire protocol.
+ * Runs a shell command as root through the head unit's own adbd (see {@link AdbLink}; ro.adb.secure=0, so
+ * no key is needed). Used only for what an app cannot do itself: granting its own permissions, formatting
+ * the USB stick, and writing to it if the app's own access is refused. Speaks the plain adb wire protocol.
  */
 final class RootShell {
     private static final int CNXN = 0x4e584e43, OPEN = 0x4e45504f, OKAY = 0x59414b4f, CLSE = 0x45534c43,
             WRTE = 0x45545257, AUTH = 0x48545541;
-    private static final int PORT = 5557;
 
     /** Output of a command and its exit code (-1 if it could not run). */
     static final class Result {
@@ -38,12 +35,11 @@ final class RootShell {
     private RootShell() {
     }
 
+    /** Blocking; call off the main thread. */
     static Result run(String command, int timeoutSec) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", PORT), 3000);
-            s.setSoTimeout(timeoutSec * 1000);
-            OutputStream out = s.getOutputStream();
-            DataInputStream in = new DataInputStream(s.getInputStream());
+        try (AdbLink link = AdbLink.open(timeoutSec)) {
+            OutputStream out = link.out;
+            DataInputStream in = new DataInputStream(link.in);
             send(out, CNXN, 0x01000000, 4096, "host::\0".getBytes(StandardCharsets.UTF_8));
             int[] h = new int[6];
             byte[] data = read(in, h);

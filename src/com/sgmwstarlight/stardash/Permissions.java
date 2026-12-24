@@ -5,11 +5,14 @@ import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
+import android.os.Build;
 import android.os.Process;
 import android.provider.Settings;
 import android.util.Log;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Which of the permissions the app relies on are missing. Installs done with a Windows shell often skip
@@ -71,7 +74,18 @@ final class Permissions {
      * Also allows usage access (home-screen icon tint), which the card does not list. Returns how many
      * permissions are still missing afterwards. Blocking; call off the main thread.
      */
-    static synchronized int autoGrant(Context c) {
+    static int autoGrant(Context c) {
+        try {
+            return grantMissing(c);
+        } finally {
+            autoGrantDone = true;
+        }
+    }
+
+    /** False until the first automatic attempt after the app started has finished. */
+    static volatile boolean autoGrantDone;
+
+    private static synchronized int grantMissing(Context c) {
         List<Missing> list = missing(c);
         StringBuilder cmd = new StringBuilder();
         for (Missing m : list) {
@@ -88,8 +102,32 @@ final class Permissions {
 
     private static boolean usageAllowed(Context c) {
         AppOpsManager ops = c.getSystemService(AppOpsManager.class);
-        return ops == null || ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(),
-                c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+        if (ops == null) return true;
+        String op = AppOpsManager.OPSTR_GET_USAGE_STATS, pkg = c.getPackageName();
+        // unsafeCheckOpNoThrow is new in Android 10; calling it on Android 9 head units crashed the app at launch.
+        int mode = Build.VERSION.SDK_INT >= 29 ? ops.unsafeCheckOpNoThrow(op, Process.myUid(), pkg)
+                : ops.checkOpNoThrow(op, Process.myUid(), pkg);
+        return mode == AppOpsManager.MODE_ALLOWED;
+    }
+
+    /** Every permission the app uses and whether it has it, for the log. */
+    static Map<String, String> status(Context c) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String[] n : NEEDED) {
+            boolean has = c.checkSelfPermission(n[0]) == PackageManager.PERMISSION_GRANTED;
+            String state = has ? "已允许" : "未允许（" + n[2] + "）";
+            if (!has) {
+                try {
+                    c.getPackageManager().getPermissionInfo(n[0], 0);
+                } catch (PackageManager.NameNotFoundException e) {
+                    state = "这台车机没有这项权限";
+                }
+            }
+            out.put(n[1], state);
+        }
+        out.put("悬浮窗", Settings.canDrawOverlays(c) ? "已允许" : "未允许");
+        out.put("使用情况访问", usageAllowed(c) ? "已允许" : "未允许");
+        return out;
     }
 
     static boolean storageMissing(Context c) {

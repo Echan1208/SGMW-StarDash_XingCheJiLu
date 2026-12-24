@@ -7,6 +7,8 @@ import android.content.Context;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
+import android.util.SparseLongArray;
+import java.util.Locale;
 
 /**
  * Live vehicle signals from the head unit's VHAL (2025 Wuling Starlight). The only value ever
@@ -42,6 +44,12 @@ final class VehicleState {
     static final String[] NAMES = {"车速", "档位", "方向盘角度", "刹车踏板", "油门开度", "刹车灯", "电子手刹",
             "左转向灯", "右转向灯", "示廓灯", "近光灯", "远光灯", "主驾门解锁", "副驾门解锁", "左后门解锁", "右后门解锁",
             "主驾门打开", "副驾门打开", "左后门打开", "右后门打开", "副驾座椅有人"};
+    /**
+     * Other brake signals this car's system knows. The app does not use them; the signal page and the log show
+     * them, because on some owners' cars BRAKE stays silent and one of these may be the one that moves.
+     */
+    static final int[] BRAKE_IDS = {557842483, 557842530, 557843574};
+    static final String[] BRAKE_NAMES = {"刹车踏板开关（备选）", "刹车踏板位置（备选）", "刹车/离合开关（备选）"};
     // Brake lights can stay on about 1 s after the pedal is released without AutoHold.
     private static final long AVH_DEBOUNCE_MS = 1500;
     private long avhCandidateSinceMs = -1;
@@ -49,31 +57,49 @@ final class VehicleState {
 
     private final SparseArray<Object> values = new SparseArray<>();
     private final SparseArray<Boolean> ok = new SparseArray<>();
+    /** When each signal last changed (elapsedRealtime); guarded by {@link #values}. */
+    private final SparseLongArray changedAt = new SparseLongArray();
+    /** Told about every change while a log is being recorded, else null. Called on the main thread. */
+    interface Listener { void onSignal(int id, Object old, Object value); }
+    volatile Listener listener;
     private volatile long leftSeenMs = -100000, rightSeenMs = -100000;
     private volatile int version;
     private Car car;
     private CarPropertyManager props;
 
-    private final CarPropertyManager.CarPropertyEventCallback callback = new CarPropertyManager.CarPropertyEventCallback() {
-        @Override
-        public void onChangeEvent(CarPropertyValue value) {
-            int id = value.getPropertyId();
-            Object v = value.getValue();
-            synchronized (values) {
-                values.put(id, v);
-            }
-            if (id == LEFT_TURN && asInt(v) == 1) leftSeenMs = SystemClock.elapsedRealtime();
-            if (id == RIGHT_TURN && asInt(v) == 1) rightSeenMs = SystemClock.elapsedRealtime();
-            version++;
-        }
+    /** Made in {@link #start}, inside its try: the class cannot even load on systems without android.car. */
+    private CarPropertyManager.CarPropertyEventCallback callback;
 
-        @Override
-        public void onErrorEvent(int propId, int zone) {
-        }
-    };
+    private CarPropertyManager.CarPropertyEventCallback newCallback() {
+        return new CarPropertyManager.CarPropertyEventCallback() {
+            @Override
+            public void onChangeEvent(CarPropertyValue value) {
+                int id = value.getPropertyId();
+                Object v = value.getValue();
+                boolean changed;
+                Object old;
+                synchronized (values) {
+                    old = values.get(id);
+                    changed = v != null && !v.equals(old);
+                    values.put(id, v);
+                    if (changed) changedAt.put(id, SystemClock.elapsedRealtime());
+                }
+                Listener l = listener;
+                if (changed && l != null) l.onSignal(id, old, v);
+                if (id == LEFT_TURN && asInt(v) == 1) leftSeenMs = SystemClock.elapsedRealtime();
+                if (id == RIGHT_TURN && asInt(v) == 1) rightSeenMs = SystemClock.elapsedRealtime();
+                version++;
+            }
+
+            @Override
+            public void onErrorEvent(int propId, int zone) {
+            }
+        };
+    }
 
     void start(Context context) {
         try {
+            callback = newCallback();
             car = Car.createCar(context);
             props = (CarPropertyManager) car.getCarManager(Car.PROPERTY_SERVICE);
         } catch (Throwable t) {
@@ -124,6 +150,64 @@ final class VehicleState {
             return props == null ? -1 : props.getIntProperty(id, 0);
         } catch (Throwable t) {
             return -1;
+        }
+    }
+
+    /** Current value of any signal straight from the car service, or null if it cannot be read. */
+    Object read(int id) {
+        try {
+            return props == null ? null : props.getProperty(id, 0).getValue();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether the car has sent this signal since the system started. The car service also answers with a
+     * default value for signals that never arrive; those have no time stamp.
+     */
+    boolean received(int id) {
+        synchronized (values) {
+            if (changedAt.get(id) != 0) return true;
+        }
+        try {
+            return props == null || props.getProperty(id, 0).getTimestamp() != 0;
+        } catch (Throwable t) {
+            return true; // unknown; do not raise a false alarm
+        }
+    }
+
+    /** When the signal last changed (elapsedRealtime), or 0 if it has not since the app started. */
+    long changedAt(int id) {
+        synchronized (values) {
+            return changedAt.get(id);
+        }
+    }
+
+    boolean serviceOk() {
+        return props != null;
+    }
+
+    /** What the app takes a raw value to mean, or null if it does not know this value. */
+    static String meaning(int id, Object v) {
+        if (v == null) return null;
+        int i = asInt(v);
+        switch (id) {
+            case SPEED: return String.format(Locale.US, "%.1f km/h", asFloat(v));
+            case STEER: return String.format(Locale.US, "%+.1f°", asFloat(v));
+            case ACCEL: return String.format(Locale.US, "%.0f%%", asFloat(v));
+            case GEAR: return "-".equals(gearName(i)) ? null : gearName(i) + " 挡";
+            case EPB: return i == 2 ? "已拉起" : i == 1 ? "已松开" : null;
+            default:
+        }
+        if (i != 0 && i != 1) return null;
+        boolean on = i == 1;
+        switch (id) {
+            case BRAKE: return on ? "踩下" : "松开";
+            case DRV_UNLOCKED: case PAS_UNLOCKED: case RL_UNLOCKED: case RR_UNLOCKED: return on ? "已解锁" : "未解锁";
+            case DRV_AJAR: case PAS_AJAR: case RL_AJAR: case RR_AJAR: return on ? "打开" : "关闭";
+            case PAS_SEATED: return on ? "有人" : "没人";
+            default: return on ? "亮" : "灭";
         }
     }
 

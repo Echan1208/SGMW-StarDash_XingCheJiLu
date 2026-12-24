@@ -1,6 +1,7 @@
 package com.sgmwstarlight.stardash;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.SystemClock;
@@ -76,7 +77,7 @@ final class UsbStorage {
                 boolean rw = Environment.MEDIA_MOUNTED.equals(state);
                 if (!rw && !Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)) continue;
                 anyMounted = true;
-                File dir = v.getDirectory();
+                File dir = Build.VERSION.SDK_INT >= 30 ? v.getDirectory() : null; // new in Android 11
                 if (dir == null && v.getUuid() != null) dir = new File("/storage/" + v.getUuid());
                 if (!rw || dir == null || found != null) continue;
                 StatFs s = new StatFs(dir.getPath());

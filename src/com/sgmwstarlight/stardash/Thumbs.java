@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
@@ -135,8 +136,8 @@ final class Thumbs {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(clip.getPath());
-            Bitmap b = r.getScaledFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, W, H);
-            if (b == null) b = r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, W, H);
+            Bitmap b = frameAt(r, 1_000_000);
+            if (b == null) b = frameAt(r, 0);
             if (b == null) return null;
             File out = new File(dir, key + ".jpg");
             try (FileOutputStream o = new FileOutputStream(out)) {
@@ -152,6 +153,13 @@ final class Thumbs {
             } catch (IOException | RuntimeException ignored) {
             }
         }
+    }
+
+    private static Bitmap frameAt(MediaMetadataRetriever r, long us) {
+        int near = MediaMetadataRetriever.OPTION_CLOSEST_SYNC;
+        if (Build.VERSION.SDK_INT >= 27) return r.getScaledFrameAtTime(us, near, W, H);
+        Bitmap full = r.getFrameAtTime(us, near);
+        return full == null ? null : Bitmap.createScaledBitmap(full, W, H, true);
     }
 
     /** Keeps the JPEG cache at 10 MB, dropping the least recently used thumbnails. */

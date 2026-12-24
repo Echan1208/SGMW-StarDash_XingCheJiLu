@@ -10,6 +10,10 @@ public class CarPropertyValue<T> {
         throw new RuntimeException("Stub!");
     }
 
+    public long getTimestamp() {
+        throw new RuntimeException("Stub!");
+    }
+
     public T getValue() {
         throw new RuntimeException("Stub!");
     }

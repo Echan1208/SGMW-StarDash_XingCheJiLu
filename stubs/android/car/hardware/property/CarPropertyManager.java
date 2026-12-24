@@ -18,6 +18,10 @@ public class CarPropertyManager {
         throw new RuntimeException("Stub!");
     }
 
+    public <E> CarPropertyValue<E> getProperty(int prop, int area) {
+        throw new RuntimeException("Stub!");
+    }
+
     public float getFloatProperty(int prop, int area) {
         throw new RuntimeException("Stub!");
     }

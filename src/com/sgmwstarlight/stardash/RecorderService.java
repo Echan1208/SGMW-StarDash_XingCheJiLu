@@ -122,6 +122,7 @@ public final class RecorderService extends Service {
             // Permissions missing (e.g. installed without the README's grant step): fix them through
             // the head unit's own adb before the first file is opened.
             Permissions.autoGrant(this);
+            AdbLink.stopLater(); // in case the app was killed before it did that
             Storage.recoverAll();
             recorder.setRecording(config.prefs().getBoolean("recordingOn", config.autoStart()));
             recorder.start();

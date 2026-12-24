@@ -13,7 +13,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -34,13 +36,14 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final boolean SHOW_SIGNALS = false;
+    /** Page opened by ten quick taps on 设置; it has no entry of its own in the side bar. */
+    private static final int SIGNALS = 3;
     private boolean carWarningShown;
     /** The system permission dialog is offered once per launch, then the home page card takes over. */
     private boolean permissionsAsked;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout content;
-    private final TextView[] nav = new TextView[SHOW_SIGNALS ? 4 : 3];
+    private final TextView[] nav = new TextView[3];
     private int page = -1;
     private Runnable pageTicker;
     /** Palette the views on screen were built with, and whether they are being rebuilt for the other one. */
@@ -71,13 +74,22 @@ public final class MainActivity extends Activity {
         TextView title = Ui.text(this, "行车记录", 28, Ui.TEXT, true);
         side.addView(title);
         side.addView(Ui.space(this, 40));
-        // The signal page is for debugging; set SHOW_SIGNALS to true to bring it back.
-        String[] names = SHOW_SIGNALS ? new String[]{"录像", "回放", "设置", "信号"} : new String[]{"录像", "回放", "设置"};
+        String[] names = {"录像", "回放", "设置"};
         for (int i = 0; i < names.length; i++) {
             final int index = i;
             TextView t = Ui.text(this, names[i], 21, Ui.SUB, true);
             t.setPadding(28, 20, 28, 20);
-            t.setOnClickListener(v -> show(index));
+            t.setOnClickListener(v -> {
+                if (index == 2) tapSettings();
+                else show(index);
+            });
+            if (index == 2) {
+                HoldForLog hold = new HoldForLog();
+                t.setOnTouchListener((v, e) -> {
+                    hold.touch(e);
+                    return false;
+                });
+            }
             side.addView(t, Ui.margins(Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT), 0, 0, 0, 8));
             nav[i] = t;
         }
@@ -87,7 +99,116 @@ public final class MainActivity extends Activity {
         content.setPadding(8, 0, 32, 28); // each page adds the space at its top, see show()
         root.addView(content, Ui.lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         setContentView(root);
+        logHint = Ui.text(this, "", 19, Ui.ON_ACCENT, true);
+        logHint.setPadding(30, 16, 30, 16);
+        logHint.setBackground(Ui.round(Ui.BLUE, 16));
+        logHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hint = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hint.setMargins(250, 0, 0, 40); // centred on the page, right of the side bar
+        addContentView(logHint, hint);
     }
+
+    private int settingsTaps;
+    private long lastSettingsTap, ignoreTapsUntil;
+
+    /** Opens the settings, or the signal page on the tenth of ten quick taps. */
+    private void tapSettings() {
+        long now = SystemClock.elapsedRealtime();
+        if (now < ignoreTapsUntil) {
+            ignoreTapsUntil = now + 800; // an eleventh tap must not leave the signal page again
+            return;
+        }
+        settingsTaps = now - lastSettingsTap < 800 ? settingsTaps + 1 : 1;
+        lastSettingsTap = now;
+        if (settingsTaps < 10) {
+            show(2);
+            return;
+        }
+        settingsTaps = 0;
+        ignoreTapsUntil = now + 800;
+        show(SIGNALS);
+    }
+
+    /** What the long press and the running log say at the bottom of the screen. */
+    private TextView logHint;
+
+    private void hint(String text) {
+        logHint.setVisibility(text == null ? View.GONE : View.VISIBLE);
+        if (text != null) logHint.setText(text);
+    }
+
+    /** Starts a log when a finger rests on the view for 8 seconds, counting down from the second second on. */
+    private final class HoldForLog implements Runnable {
+        private static final int HOLD_SEC = 8;
+        private float x, y;
+        private int held;
+        /** The countdown shows, so lifting the finger must not count as a tap. */
+        boolean counting;
+        /** The log has started; the rest of this touch means nothing. */
+        boolean done;
+
+        void touch(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                cancel();
+                done = false;
+                x = e.getX();
+                y = e.getY();
+                held = 0;
+                if (DiagLog.secondsLeft() < 0) handler.postDelayed(this, 1000);
+            } else if (a != MotionEvent.ACTION_MOVE || Math.hypot(e.getX() - x, e.getY() - y) > 40) {
+                cancel();
+            }
+        }
+
+        private void cancel() {
+            handler.removeCallbacks(this);
+            if (counting) hint(null);
+            counting = false;
+        }
+
+        @Override
+        public void run() {
+            held++;
+            if (held < HOLD_SEC) {
+                if (held >= 2) {
+                    counting = true;
+                    hint("继续按住 " + (HOLD_SEC - held) + " 秒，开始采集日志");
+                }
+                handler.postDelayed(this, 1000);
+                return;
+            }
+            counting = false;
+            done = true;
+            hint(null);
+            RecorderService s = RecorderService.instance;
+            if (s == null) {
+                notice("无法采集日志", "录像服务还没有启动，请稍后再试。");
+                return;
+            }
+            DiagLog.start(s);
+            handler.post(logTicker);
+        }
+    }
+
+    /** Shows the log's countdown on every page, and where it was saved. */
+    private final Runnable logTicker = new Runnable() {
+        @Override
+        public void run() {
+            handler.removeCallbacks(this);
+            if (!resumed) return;
+            int left = DiagLog.secondsLeft();
+            if (left >= 0) {
+                hint(left == 0 ? "正在保存日志…" : "正在采集日志，还剩 " + left + " 秒 · 停稳后踩几次刹车，每次踩住 2 秒");
+                handler.postDelayed(this, 250);
+                return;
+            }
+            String[] end = DiagLog.takeResult();
+            if (end == null) return;
+            hint(null);
+            notice(end[0], end[1]);
+        }
+    };
 
     @Override
     public void onConfigurationChanged(Configuration config) {
@@ -115,6 +236,7 @@ public final class MainActivity extends Activity {
         restyling = true;
         show(p);
         restyling = false;
+        handler.post(logTicker);
         if (oldList != null) clipList.setSelectionFromTop(first, top);
         if (p == 2) scrollSettings(settingsY);
         return true;
@@ -125,6 +247,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         boolean rebuilt = followTheme();
+        handler.post(logTicker);
         if (!permissionsAsked) {
             permissionsAsked = true;
             // Try the head unit's own adb first; show the system dialog only for what is still missing.
@@ -189,8 +312,9 @@ public final class MainActivity extends Activity {
         page = index;
         stopTicker();
         for (int i = 0; i < nav.length; i++) {
-            nav[i].setTextColor(i == index ? Ui.TEXT : Ui.SUB);
-            nav[i].setBackground(i == index ? Ui.round(Ui.PICK, 14) : null);
+            boolean on = i == Math.min(index, 2); // the signal page belongs to 设置
+            nav[i].setTextColor(on ? Ui.TEXT : Ui.SUB);
+            nav[i].setBackground(on ? Ui.round(Ui.PICK, 14) : null);
         }
         content.removeAllViews();
         Recorder r = recorder();
@@ -402,13 +526,19 @@ public final class MainActivity extends Activity {
     /** Lists missing permissions with what each breaks, a grant button and one-line adb commands. */
     private void fillPermissionCard(LinearLayout card, String[] shown) {
         List<Permissions.Missing> missing = Permissions.missing(this);
-        StringBuilder key = new StringBuilder();
+        boolean granting = !Permissions.autoGrantDone;
+        StringBuilder key = new StringBuilder(granting ? "auto," : "");
         for (Permissions.Missing m : missing) key.append(m.label).append(',');
         if (key.toString().equals(shown[0])) return;
         shown[0] = key.toString();
         card.removeAllViews();
         card.setVisibility(missing.isEmpty() ? View.GONE : View.VISIBLE);
         if (missing.isEmpty()) return;
+        if (granting) {
+            // The app grants its own permissions right after launch; show the manual way only if that fails.
+            card.addView(Ui.text(this, "正在自动授权，请稍候…", 17, Ui.AMBER, true));
+            return;
+        }
         card.addView(Ui.text(this, "缺少权限，部分功能无法使用", 17, Ui.AMBER, true));
         StringBuilder lines = new StringBuilder();
         StringBuilder commands = new StringBuilder();
@@ -1153,7 +1283,18 @@ public final class MainActivity extends Activity {
     private ScrollView settingsScroll;
 
     private View settingsPage() {
-        ScrollView scroll = new ScrollView(this);
+        HoldForLog hold = new HoldForLog();
+        ScrollView scroll = new ScrollView(this) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent e) {
+                // A long press must not also flip the switch under the finger when it is lifted.
+                int a = e.getActionMasked();
+                boolean cancel = hold.done ? a != MotionEvent.ACTION_DOWN : hold.counting && a == MotionEvent.ACTION_UP;
+                hold.touch(e);
+                if (cancel) e.setAction(MotionEvent.ACTION_CANCEL);
+                return super.dispatchTouchEvent(e);
+            }
+        };
         scroll.setClipToPadding(false); // scrolled rows run on to the top of the screen
         settingsScroll = scroll;
         LinearLayout col = new LinearLayout(this);
@@ -1432,41 +1573,110 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ signals
 
-    private View signalsPage() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(Ui.text(this, "车辆信号（原始值）", 18, Ui.SUB, true), Ui.margins(Ui.lp(-1, -2), 8, 0, 0, 12));
-        LinearLayout card = Ui.card(this, LinearLayout.VERTICAL);
-        col.addView(card, Ui.lp(1100, -2));
-        TextView[] values = new TextView[VehicleState.IDS.length];
-        for (int i = 0; i < VehicleState.IDS.length; i++) {
-            if (i > 0) card.addView(Ui.divider(this));
-            LinearLayout row = new LinearLayout(this);
-            row.setPadding(0, 12, 0, 12);
-            row.addView(Ui.text(this, VehicleState.NAMES[i], 19, Ui.TEXT, false), Ui.lp(300, -2));
-            row.addView(Ui.text(this, String.format("0x%08x", VehicleState.IDS[i]), 16, Ui.SUB, false), Ui.lp(240, -2));
-            values[i] = Ui.text(this, "--", 19, Ui.GREEN, true);
-            row.addView(values[i]);
+    /** One row of the signal page: name and number, what the app makes of the value, the raw value, last change. */
+    private final class SignalRow {
+        final int id;
+        final TextView meaning, raw, age;
+        boolean received = true;
+        private Object last;
+        private long changedAt;
+
+        SignalRow(LinearLayout card, int id, String name) {
+            this.id = id;
+            if (card.getChildCount() > 0) card.addView(Ui.divider(MainActivity.this));
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, 5, 0, 5);
+            LinearLayout texts = new LinearLayout(MainActivity.this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(Ui.text(MainActivity.this, name, 18, Ui.TEXT, false));
+            texts.addView(Ui.text(MainActivity.this, id == 0 ? "由其他信号推断" : String.format("0x%08x", id), 12, Ui.SUB, false));
+            row.addView(texts, Ui.lp(0, -2, 1));
+            meaning = Ui.text(MainActivity.this, "", 18, Ui.GREEN, true);
+            row.addView(meaning, Ui.lp(180, -2));
+            raw = Ui.text(MainActivity.this, "", 15, Ui.SUB, false);
+            row.addView(raw, Ui.lp(130, -2));
+            age = Ui.text(MainActivity.this, "", 14, Ui.SUB, false);
+            age.setGravity(Gravity.RIGHT);
+            row.addView(age, Ui.lp(120, -2));
             card.addView(row);
         }
-        TextView avh = Ui.text(this, "", 19, Ui.TEXT, true);
-        col.addView(avh, Ui.margins(Ui.lp(-1, -2), 8, 14, 0, 0));
-        col.addView(Ui.text(this, "车机收不到 AutoHold 信号，按“D/R 挡、车速 0、未踩刹车、刹车灯亮”推断。", 14, Ui.SUB, false),
-                Ui.margins(Ui.lp(-1, -2), 8, 6, 0, 0));
+
+        /** Shows a signal; returns whether it looks right. */
+        boolean set(VehicleState v, Object value, boolean available, long changed) {
+            String m = VehicleState.meaning(id, value);
+            String problem = !available ? "读不到" : value == null ? "没有数据" : !received ? "没收到过" : m == null ? "未知数值" : null;
+            meaning.setText(problem == null ? m : problem);
+            meaning.setTextColor(problem == null ? Ui.GREEN : available ? Ui.AMBER : Ui.RED);
+            raw.setText(value == null ? "" : "原始值 " + value);
+            age(changed);
+            return problem == null;
+        }
+
+        /** For signals the app does not subscribe to: notices changes itself. */
+        void poll(Object value) {
+            if (last != null && value != null && !value.equals(last)) changedAt = SystemClock.elapsedRealtime();
+            last = value;
+            meaning.setText(value == null ? "读不到" : !received ? "没收到过" : "有数据");
+            meaning.setTextColor(value == null || !received ? Ui.SUB : Ui.GREEN);
+            raw.setText(value == null ? "" : "原始值 " + value);
+            age(changedAt);
+        }
+
+        private void age(long at) {
+            long s = (SystemClock.elapsedRealtime() - at) / 1000;
+            age.setText(at == 0 ? "未变化" : s < 60 ? s + " 秒前" : s < 3600 ? s / 60 + " 分钟前" : s / 3600 + " 小时前");
+            age.setTextColor(at != 0 && s < 3 ? Ui.GREEN : Ui.SUB); // moved just now
+        }
+    }
+
+    /** Live vehicle signals, to check on any car whether the app reads them right. */
+    private View signalsPage() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(col);
+        TextView summary = Ui.text(this, "车辆信号", 18, Ui.SUB, true);
+        col.addView(summary, Ui.margins(Ui.lp(-1, -2), 8, 0, 0, 12));
+        LinearLayout both = new LinearLayout(this);
+        LinearLayout left = Ui.card(this, LinearLayout.VERTICAL), right = Ui.card(this, LinearLayout.VERTICAL);
+        left.setPadding(24, 12, 24, 12);
+        right.setPadding(24, 12, 24, 12);
+        both.addView(left, Ui.lp(0, -2, 1));
+        both.addView(right, Ui.margins(Ui.lp(0, -2, 1), 20, 0, 0, 0));
+        col.addView(both);
+
+        int n = VehicleState.IDS.length, half = (n + 1 + VehicleState.BRAKE_IDS.length + 1) / 2;
+        SignalRow[] rows = new SignalRow[n], brakes = new SignalRow[VehicleState.BRAKE_IDS.length];
+        for (int i = 0; i < half; i++) rows[i] = new SignalRow(left, VehicleState.IDS[i], VehicleState.NAMES[i]);
+        for (int i = half; i < n; i++) rows[i] = new SignalRow(right, VehicleState.IDS[i], VehicleState.NAMES[i]);
+        SignalRow avh = new SignalRow(right, 0, "AutoHold");
+        for (int i = 0; i < brakes.length; i++) {
+            brakes[i] = new SignalRow(right, VehicleState.BRAKE_IDS[i], VehicleState.BRAKE_NAMES[i]);
+        }
+        int[] ticks = {0};
         tick(() -> {
             RecorderService s = RecorderService.instance;
             if (s == null) return;
-            for (int i = 0; i < VehicleState.IDS.length; i++) {
-                int id = VehicleState.IDS[i];
-                Object v = s.vehicle.raw(id);
-                String text = v == null ? (s.vehicle.available(id) ? "等待数据" : "不可用") : String.valueOf(v);
-                if (id == VehicleState.GEAR && v != null) text += "  (" + VehicleState.gearName(VehicleState.asInt(v)) + ")";
-                values[i].setText(text);
+            VehicleState v = s.vehicle;
+            // Whether the car ever sent a signal is asked a few signals at a time, all of them on the first run.
+            for (int i = 0; i < n + brakes.length; i++) {
+                if (ticks[0] > 0 && i % 10 != ticks[0] % 10) continue;
+                SignalRow r = i < n ? rows[i] : brakes[i - n];
+                r.received = v.received(r.id);
             }
-            boolean hold = s.vehicle.autoHold();
-            avh.setText("AutoHold（推断）：" + (hold ? "工作中" : "未工作"));
-            avh.setTextColor(hold ? Ui.GREEN : Ui.SUB);
+            ticks[0]++;
+            int good = 0;
+            for (SignalRow r : rows) if (r.set(v, v.raw(r.id), v.available(r.id), v.changedAt(r.id))) good++;
+            for (SignalRow r : brakes) r.poll(v.read(r.id));
+            boolean hold = v.autoHold();
+            avh.meaning.setText(hold ? "工作中" : "未工作");
+            avh.meaning.setTextColor(hold ? Ui.GREEN : Ui.SUB);
+            summary.setText(!v.serviceOk() ? "车辆信号 · 这台车机没有车辆信号服务"
+                    : good == n ? "车辆信号 · " + n + " 项都有数据；逐个操作，看显示和实际是否一致"
+                    : "车辆信号 · " + n + " 项中有 " + (n - good) + " 项异常（黄色或红色）");
+            summary.setTextColor(v.serviceOk() && good == n ? Ui.SUB : Ui.AMBER);
         }, 200);
-        return col;
+        return scroll;
     }
 }
